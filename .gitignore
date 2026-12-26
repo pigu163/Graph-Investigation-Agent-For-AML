@@ -33,9 +33,13 @@ dataset/
 # Local Kafka and PostgreSQL data files.
 volume/
 
+# Local investigation reports
+/output_report/
+
 # Local agent instructions
 AGENTS.md
 /.codex/
+AML_AGENT_SPEC.md
 
 # CodeGraph's machine-local semantic index.
 /.codegraph/

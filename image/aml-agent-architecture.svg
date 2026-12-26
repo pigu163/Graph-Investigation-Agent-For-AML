@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="1200" height="840" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 840" role="img" aria-labelledby="diagram-title diagram-desc" id="aml-agent-architecture-root">
+  <title id="diagram-title">LangGraph agent architecture</title>
+  <desc id="diagram-desc">A scoped case enters the planner. Registered tools return evidence to the planner until it stops. The report checks transaction references and records limitations for analyst review.</desc>
+  <defs>
+      <style>#aml-agent-architecture-root text { font-family:Arial, sans-serif; fill:#f4f7ff }
+      #aml-agent-architecture-root .title { font-size:36px; font-weight:700 }
+      #aml-agent-architecture-root .name { font-size:24px; font-weight:700 }
+      #aml-agent-architecture-root .detail { font-size:18px; fill:#c4d4ed }
+      #aml-agent-architecture-root .label { font-size:14px; font-weight:700; letter-spacing:1.4px; fill:#93ccff }
+      #aml-agent-architecture-root .node { fill:#102442; stroke:#395677; stroke-width:1.5 }
+      #aml-agent-architecture-root .focus { fill:#221f47; stroke:#ad96ff }
+      #aml-agent-architecture-root .edge { stroke:#94bde6; stroke-width:2; fill:none; marker-end:url(#aml-agent-architecture-arrow) }
+      #aml-agent-architecture-root .code { font-family:Menlo, Consolas, monospace; font-size:16px; fill:#e0eafa }
+      #aml-agent-architecture-root .branch { stroke-dasharray:7 5 }
+      #aml-agent-architecture-root .port { font-size:16px; font-weight:700; text-anchor:middle }</style>
+    <marker id="aml-agent-architecture-arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#94bde6"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="840" fill="#071326"/>
+  <text x="36" y="44" class="label">LANGGRAPH   /   AGENT ARCHITECTURE</text>
+  <text x="36" y="94" class="title">StateGraph(InvestigationState)</text>
+  <path d="M792 80 H840" class="edge"/>
+  <text x="852" y="86" class="detail">Fixed edge</text>
+  <path d="M956 80 H1004" class="edge branch"/>
+  <text x="1016" y="86" class="detail">Conditional edge</text>
+
+  <!-- State schema. Only fields used by the graph are listed. -->
+  <rect x="36" y="132" width="336" height="668" rx="16" class="node"/>
+  <text x="60" y="172" class="label">SHARED STATE   /   TYPEDDICT</text>
+  <text x="60" y="212" class="name">InvestigationState</text>
+  <text x="60" y="242" class="detail">Fields used by the nodes</text>
+  <text x="60" y="296" class="label">CaseState</text>
+  <text x="60" y="324" class="code">case</text>
+  <text x="60" y="372" class="label">ReasoningState</text>
+  <text x="60" y="400" class="code">hypotheses, next_question</text>
+  <text x="60" y="426" class="code">decision, next_action</text>
+  <text x="60" y="452" class="code">purpose</text>
+  <text x="60" y="500" class="label">ExplorationState</text>
+  <text x="60" y="528" class="code">graph_data, events</text>
+  <text x="60" y="576" class="label">EvidenceState</text>
+  <text x="60" y="604" class="code">evidence</text>
+  <text x="60" y="652" class="label">ControlState</text>
+  <text x="60" y="680" class="code">stop_reason</text>
+  <text x="60" y="736" class="label">InvestigationState</text>
+  <text x="60" y="764" class="code">report</text>
+
+  <!-- Edges registered in agent/graph.py -->
+  <path d="M592 184 V240" class="edge"/>
+  <path d="M768 320 H928" class="edge branch"/>
+  <path d="M928 400 H768" class="edge"/>
+  <path d="M592 480 V592" class="edge branch"/>
+  <path d="M768 696 H992" class="edge"/>
+  <rect x="784" y="286" width="128" height="26" fill="#071326"/>
+  <text x="848" y="304" class="label" text-anchor="middle">OTHERWISE</text>
+  <rect x="788" y="366" width="120" height="26" fill="#071326"/>
+  <text x="848" y="384" class="label" text-anchor="middle">RETURN</text>
+  <rect x="600" y="520" width="260" height="32" fill="#071326"/>
+  <text x="608" y="542" class="code">next_action == "finish"</text>
+  <rect x="532" y="132" width="120" height="52" rx="26" class="node"/>
+  <text x="592" y="164" class="port">START</text>
+  <rect x="992" y="670" width="108" height="52" rx="26" class="node"/>
+  <text x="1046" y="702" class="port">END</text>
+
+  <g>
+    <rect x="416" y="240" width="352" height="240" rx="16" class="node focus"/>
+    <text x="436" y="278" class="name">plan</text>
+    <text x="748" y="276" class="label" text-anchor="end">NODE</text>
+    <text x="436" y="312" class="label">READS</text>
+    <text x="436" y="336" class="code">case, events, graph_data</text>
+    <text x="436" y="360" class="code">evidence, hypotheses</text>
+    <text x="436" y="392" class="label">WRITES</text>
+    <text x="436" y="416" class="code">next_action, purpose, decision</text>
+    <text x="436" y="440" class="code">hypotheses, next_question</text>
+    <text x="436" y="464" class="code">stop_reason</text>
+  </g>
+
+  <g>
+    <rect x="928" y="240" width="236" height="308" rx="16" class="node"/>
+    <text x="948" y="278" class="name">tool</text>
+    <text x="1144" y="276" class="label" text-anchor="end">NODE</text>
+    <text x="948" y="312" class="label">READS</text>
+    <text x="948" y="336" class="code">case, next_action</text>
+    <text x="948" y="360" class="code">purpose, evidence</text>
+    <text x="948" y="384" class="code">events, graph_data</text>
+    <text x="948" y="408" class="code">hypotheses</text>
+    <text x="948" y="440" class="label">WRITES</text>
+    <text x="948" y="464" class="code">events, graph_data</text>
+    <text x="948" y="488" class="code">evidence</text>
+    <text x="948" y="512" class="code">hypotheses</text>
+  </g>
+
+  <g>
+    <rect x="416" y="592" width="352" height="208" rx="16" class="node"/>
+    <text x="436" y="630" class="name">report</text>
+    <text x="748" y="628" class="label" text-anchor="end">NODE</text>
+    <text x="436" y="664" class="label">READS</text>
+    <text x="436" y="688" class="code">case, evidence, hypotheses</text>
+    <text x="436" y="712" class="code">events, stop_reason</text>
+    <text x="436" y="744" class="label">WRITES</text>
+    <text x="436" y="768" class="code">report</text>
+  </g>
+</svg>

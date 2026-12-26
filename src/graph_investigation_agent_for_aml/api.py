@@ -221,7 +221,7 @@ def run_investigation(conn, case):
 
 def execute_investigation(conn, case):
     try:
-        decide = model_decision(load_key(), max_calls=3)
+        decide = model_decision(load_key(), max_calls=20)
     except ValueError as exc:
         raise HTTPException(status_code=503, detail="Investigation model is not configured") from exc
     with db_connect() as writer:

@@ -11,6 +11,16 @@ PATTERNS = ("detect_fan_in", "detect_fan_out", "detect_rapid_pass_through",
             "detect_reciprocal_flows", "detect_cycles", "trace_fund_flow")
 
 
+def _truncated(item):
+    return bool((item.get("scope") or {}).get("truncated") or item.get("search_truncated"))
+
+
+def _observed(item):
+    if item["tool"] in ("detect_fan_in", "detect_fan_out"):
+        return item["result"].get("detected")
+    return bool(item["result"])
+
+
 def _transactions(value):
     """Walk nested pattern results, finding transaction-shaped objects."""
     if isinstance(value, dict):
@@ -65,26 +75,64 @@ def build_report(state):
                          "verified_transaction_ids": sorted(set(checked_ids)),
                          "scope": item.get("scope"), "search_truncated": item.get("search_truncated")})
 
-    # Summaries are deterministic and point back to the verified tool result.
+    # Model hypotheses are retained, but references and conclusion states stay deterministic.
+    invalid_refs = {indexed[error["tool"]][0] for error in validation_errors}
+    incomplete_negatives = {finding["evidence_index"] for finding in findings
+                            if _truncated(finding) and not _observed(finding)}
     hypotheses = []
-    for tool, label in (("detect_fan_in", "Concentrated incoming transfers"),
-                        ("detect_rapid_pass_through", "Rapid onward transfers")):
-        item = next((finding for finding in findings if finding["tool"] == tool), None)
-        if item is None:
-            hypotheses.append({"hypothesis": label, "status": "not_examined", "evidence_index": None})
-            continue
-        truncated = bool((item.get("scope") or {}).get("truncated") or item.get("search_truncated"))
-        observed = item["result"].get("detected") if tool == "detect_fan_in" else bool(item["result"])
-        status = "indicator_observed" if observed else ("inconclusive" if truncated or observed is None else "indicator_not_observed")
-        hypotheses.append({"hypothesis": label, "status": status, "evidence_index": item["evidence_index"]})
+    for item in state.get("hypotheses", []):
+        refs = sorted({ref for ref in item.get("evidence_refs", [])
+                       if isinstance(ref, int) and 0 <= ref < len(evidence) and ref not in invalid_refs})
+        status = item.get("status", "proposed")
+        if status in {"supported", "rejected"} and not refs:
+            status = "inconclusive"
+        if status == "rejected" and incomplete_negatives.intersection(refs):
+            status = "inconclusive"
+        hypotheses.append({**item, "hypothesis": item.get("claim", item.get("hypothesis", "")),
+                           "status": status, "evidence_refs": refs,
+                           "evidence_index": refs[0] if refs else None})
+    if not hypotheses:
+        for tool, label in (("detect_fan_in", "Concentrated incoming transfers"),
+                            ("detect_rapid_pass_through", "Rapid onward transfers")):
+            item = next((finding for finding in findings if finding["tool"] == tool), None)
+            if item is None:
+                hypotheses.append({"hypothesis": label, "status": "not_examined", "evidence_index": None})
+                continue
+            observed = _observed(item)
+            if observed:
+                status = "indicator_observed"
+            elif _truncated(item) or observed is None:
+                status = "inconclusive"
+            else:
+                status = "indicator_not_observed"
+            hypotheses.append({"hypothesis": label, "status": status, "evidence_index": item["evidence_index"]})
 
     # Never turn a missing, truncated, or failed analysis into a negative finding.
     tested = {item["tool"] for item in findings}
-    unexamined = [name for name in ("detect_fan_in", "detect_rapid_pass_through") if name not in tested]
+    unexamined = [name for name in PATTERNS if name not in tested]
     narrative = [f"{item['hypothesis']}: {item['status'].replace('_', ' ')}."
                  for item in hypotheses]
     narrative.append("These indicators require review and do not establish criminal activity.")
-    return {"case": state["case"], "summary": " ".join(narrative), "hypotheses": hypotheses, "findings": findings, "unexamined_tools": unexamined,
+    selected_ids = set()
+    for finding in findings:
+        if finding["tool"] in ("detect_fan_in", "detect_fan_out") and finding["result"].get("detected") is not True:
+            continue
+        selected_ids.update(finding["verified_transaction_ids"])
+    trigger_id = state["case"].get("transaction_id")
+    if trigger_id and trigger_id in source_rows:
+        selected_ids.add(trigger_id)
+    selected_ids = sorted(selected_ids)
+    truncated = any(_truncated(finding) for finding in findings)
+    failed = any(event.get("status") == "failed" for event in state.get("events", []))
+    if selected_ids:
+        conclusion = "review"
+    elif not findings or validation_errors or truncated or failed or state["stop_reason"] != "agent_finished":
+        conclusion = "insufficient_data"
+    else:
+        conclusion = "no_additional_signal"
+    return {"case": state["case"], "summary": " ".join(narrative), "hypotheses": hypotheses, "findings": findings,
+            "selected_transaction_ids": selected_ids, "trigger_transaction_id": trigger_id,
+            "conclusion": conclusion, "unexamined_tools": unexamined,
             "validation_errors": validation_errors,
             "next_steps": ["Review referenced transactions and investigate unexamined hypotheses.",
                            "Seek customer and business context before drawing conclusions."],
@@ -102,7 +150,8 @@ def render_report(report):
              f"Target: {case.get('dataset', 'unknown')} / {case.get('bank', 'unknown')} / {case.get('account', 'unknown')}",
              f"Investigation window: [{case.get('start', 'unknown')}, {case.get('end', 'unknown')})",
              f"Database availability cutoff: {case.get('as_of') or 'not set'}",
-             f"Stop reason: {report['stop_reason']}", "", "## Hypotheses"]
+             f"Stop reason: {report['stop_reason']}",
+             f"Analyst disposition: {report.get('conclusion', 'insufficient_data')}", "", "## Hypotheses"]
     for hypothesis in report["hypotheses"]:
         index = hypothesis["evidence_index"]
         reference = f" (evidence[{index}])" if index is not None else ""
@@ -138,7 +187,9 @@ def render_report(report):
     lines.extend(["", "## Verified transaction evidence"])
     graph = next((item for item in report["evidence"] if item["tool"] == "expand_transaction_graph"), None)
     rows = {row["transaction_id"]: row for row in graph["result"]["transactions"]} if graph else {}
-    ids = sorted({txid for finding in report["findings"] for txid in finding["verified_transaction_ids"]})
+    ids = report.get("selected_transaction_ids")
+    if ids is None:
+        ids = sorted({txid for finding in report["findings"] for txid in finding["verified_transaction_ids"]})
     # ponytail: keep reports readable by showing at most 20 details; JSON retains all evidence.
     for txid in ids[:20]:
         row = rows[txid]
@@ -170,7 +221,7 @@ def render_report(report):
     lines.extend(f"- {item}" for item in report["limitations"] + report["next_steps"])
     lines.append("- Possible legitimate explanations include routine business collections or treasury transfers; customer context is needed to assess them.")
     for finding in report["findings"]:
-        if (finding.get("scope") or {}).get("truncated") or finding.get("search_truncated"):
+        if _truncated(finding):
             lines.append(f"- {finding['tool']} was truncated; absence of further results is inconclusive.")
     if report["validation_errors"]:
         lines.append("- Some findings failed transaction evidence validation and were excluded.")

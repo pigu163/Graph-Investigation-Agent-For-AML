@@ -71,6 +71,12 @@ After initializing the database schema, start the optional queue worker with `do
 
 The diagram includes planned components as well as the current implementation.
 
+### LangGraph agent architecture
+
+[![InvestigationState fields, node reads and writes, and conditional routing between plan, tool and report](image/aml-agent-architecture.svg)](image/aml-agent-architecture.svg)
+
+Each node returns a partial update to `InvestigationState`. The diagram lists the fields each node can read or write across its branches. From `START`, the graph enters `plan`. When `next_action == "finish"`, it runs `report` and reaches `END`. Every other action runs `tool` and returns to `plan`.
+
 ## Layout
 
 `src/` contains the Python producer, persistence, investigation tools, Agent and API; `flink/` contains streaming jobs and schema; `frontend/` contains the Next.js application; `scripts/` contains the development reset utility.

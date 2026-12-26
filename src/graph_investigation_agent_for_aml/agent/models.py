@@ -1,6 +1,6 @@
 """Validate external investigation requests and model decisions."""
 from datetime import datetime
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -42,8 +42,23 @@ class InvestigationRequest(BaseModel):
 
 
 class ModelDecision(BaseModel):
-    """Validate model output before checking action against the current state."""
+    """Validate a bounded action and the Agent's current hypothesis updates."""
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
 
     action: NonEmptyText
     purpose: Annotated[str, Field(min_length=1, max_length=500)]
+    hypotheses: list["HypothesisDecision"] = Field(default_factory=list, max_length=3)
+
+
+class HypothesisDecision(BaseModel):
+    """A falsifiable explanation linked to evidence indexes from this case."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
+
+    id: NonEmptyText
+    claim: Annotated[str, Field(min_length=1, max_length=500)]
+    kind: Literal["suspicious", "benign", "data_limit"]
+    support_if: list[NonEmptyText] = Field(default_factory=list, max_length=3)
+    contradict_if: list[NonEmptyText] = Field(default_factory=list, max_length=3)
+    alternatives: list[NonEmptyText] = Field(default_factory=list, max_length=3)
+    status: Literal["proposed", "investigating", "supported", "rejected", "inconclusive", "unverifiable"] = "proposed"
+    evidence_refs: list[int] = Field(default_factory=list, max_length=10)

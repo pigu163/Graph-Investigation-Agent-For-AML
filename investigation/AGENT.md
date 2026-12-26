@@ -5,7 +5,7 @@
 ## 运行前准备
 
 1. 使用项目的 Python 环境，安装 `pyproject.toml` 中的依赖。
-2. 在项目根目录的 `.env` 中配置 `DS_key`；文件已经被 Git 忽略。不要把密钥写入代码或命令行。
+2. 真实模型运行时在项目根目录的 `.env` 中配置 `DS_key`；文件已经被 Git 忽略。不要把密钥写入代码或命令行。离线管线检查可以加 `--scripted`，它不会调用模型服务。
 3. 设置 PostgreSQL 标准环境变量 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER`、`PGPASSWORD`。请使用包含需要调查的交易的数据库。
 4. 使用实际存在的 dataset、bank、account 和时间范围。IBM 数据源的事件时间没有时区，因此传入不含时区的时间；范围是左闭右开 `[start, end)`。
 
@@ -17,7 +17,7 @@
   --output report.json
 ```
 
-不带 `--output` 时报告打印到终端。报告仍会在失败或预算耗尽时输出：退出码 `0` 表示 Agent 正常结束，`1` 表示模型、工具或证据校验失败，`2` 表示预算耗尽而未正常结束。默认输出 JSON；添加 `--format markdown` 可输出带账户统计、假设状态和已核验交易明细的可读报告。Markdown 最多列出 20 条交易，完整证据请使用 JSON 输出。输出包含原始交易证据，请按数据敏感程度保管。默认使用 DeepSeek 的 `deepseek-flash`，通过 `--model <模型ID>` 可以明确指定其他 DeepSeek 模型。DeepSeek 使用可能产生费用；默认每次运行最多请求模型 3 次，可以通过 `--max-model-calls` 显式设置上限（最多 10 次）。达到上限会标记 `model_budget_exhausted`。模型请求失败时报告保留已有证据。
+默认报告写入 `output_report/investigation.json`。可以用 `--output` 指定路径，也可以用 `--format markdown` 生成可读版本。报告仍会在失败或预算耗尽时输出：退出码 `0` 表示 Agent 正常结束，`1` 表示模型、工具或证据校验失败，`2` 表示预算耗尽而未正常结束。Markdown 最多列出 20 条交易，完整证据请使用 JSON 输出。输出包含原始交易证据，请按数据敏感程度保管。真实模型默认使用 DeepSeek 的 `deepseek-flash`，每次运行最多请求 20 次。达到上限会标记 `model_budget_exhausted`。模型请求失败时报告保留已有证据。
 
 ## 固定流程对照
 
@@ -25,7 +25,9 @@
 
 ## LangGraph 如何运行
 
-`agent/state.py` 定义一次调查共享的数据；每次工具执行后，程序根据已核验的证据更新集中收款和快速转出两项假设状态，下一次模型决策会看到这些状态。`agent/graph.py` 创建三个节点：
+`agent/state/` 将共享状态拆成 case、reasoning、exploration、evidence 和 control 五组；`agent/state.py` 保留兼容导入。`agent/agents/` 保存调查提示、假设合并和离线脚本决策适配器。`agent/nodes/` 分别保存 plan、tool 和 report 节点。模型可以提出最多三条竞争假设，系统始终保留 benign 或 data-limit 假设。报告只接受已有证据索引，并将告警触发交易纳入复核集合。
+
+`agent/graph.py` 创建三个节点：
 
 1. `plan` 先要求程序取得账户概况和交易明细，然后把已有结果和允许调用的工具交给模型选择下一步。
 2. `tool` 使用目标账户和时间范围执行预定义函数，把真实结果和状态放回共享状态。图扩展、查询条数及数据库语句均有限制。
