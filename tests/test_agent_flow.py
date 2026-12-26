@@ -14,7 +14,7 @@ from graph_investigation_agent_for_aml.agent.evaluation import (
 )
 from graph_investigation_agent_for_aml.agent.nodes import execution, planning
 from graph_investigation_agent_for_aml.agent.nodes.planning import build_plan_node
-from graph_investigation_agent_for_aml.agent.report import build_report
+from graph_investigation_agent_for_aml.agent.report import build_report, render_report
 
 
 def test_merge_keeps_a_benign_hypothesis():
@@ -128,3 +128,28 @@ def test_expired_decision_cannot_finish_successfully_or_schedule_tool(monkeypatc
     node = build_plan_node(decide, deadline=10, max_tools=8)
     result = node({"case": {}, "events": [{"action": "get_account_profile"}, {"action": "get_transactions"}]})
     assert result == {"next_action": "finish", "stop_reason": "time_budget_exhausted"}
+
+
+@pytest.mark.parametrize(("finding", "expected"), [
+    ({"tool": "detect_rapid_pass_through", "result": [], "search_truncated": True}, "inconclusive"),
+    ({"tool": "detect_cycles", "result": [], "scope": {"truncated": True}}, "inconclusive"),
+    ({"tool": "detect_fan_in", "result": {"detected": None}, "scope": {"truncated": True}}, "inconclusive"),
+    ({"tool": "detect_rapid_pass_through", "result": []}, "rejected"),
+])
+def test_model_rejection_requires_complete_search(finding, expected):
+    report = build_report({
+        "case": {}, "stop_reason": "agent_finished", "evidence": [finding],
+        "hypotheses": [{"claim": "Pattern present", "status": "rejected", "evidence_refs": [0]}],
+    })
+    assert report["hypotheses"][0]["status"] == expected
+    assert f"Pattern present: {expected}" in report["summary"]
+    assert f"Pattern present: {expected} (evidence[0])" in render_report(report)
+
+
+def test_truncated_search_preserves_observed_indicator():
+    report = build_report({
+        "case": {}, "stop_reason": "agent_finished",
+        "evidence": [{"tool": "detect_fan_out", "result": {"detected": True}, "scope": {"truncated": True}}],
+        "hypotheses": [{"claim": "Fan-out", "status": "supported", "evidence_refs": [0]}],
+    })
+    assert report["hypotheses"][0]["status"] == "supported"
