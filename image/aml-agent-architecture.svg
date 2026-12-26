@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="1200" height="720" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" role="img" aria-labelledby="diagram-title diagram-desc" id="aml-agent-architecture-root">
+  <title id="diagram-title">LangGraph investigation loop</title>
+  <desc id="diagram-desc">A scoped case enters the planner. Registered tools return evidence to the planner until it stops. The report checks transaction references and records limitations for analyst review.</desc>
+  <defs>
+      <style>#aml-agent-architecture-root text { font-family:Arial, sans-serif; fill:#f4f7ff }
+      #aml-agent-architecture-root .title { font-size:36px; font-weight:700 }
+      #aml-agent-architecture-root .name { font-size:24px; font-weight:700 }
+      #aml-agent-architecture-root .detail { font-size:18px; fill:#c4d4ed }
+      #aml-agent-architecture-root .label { font-size:14px; font-weight:700; letter-spacing:1.4px; fill:#93ccff }
+      #aml-agent-architecture-root .node { fill:#102442; stroke:#395677; stroke-width:1.5 }
+      #aml-agent-architecture-root .focus { fill:#221f47; stroke:#ad96ff }
+      #aml-agent-architecture-root .edge { stroke:#94bde6; stroke-width:2; fill:none; marker-end:url(#aml-agent-architecture-arrow) }</style>
+    <marker id="aml-agent-architecture-arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#94bde6"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="720" fill="#071326"/>
+  <text x="40" y="44" class="label">AML INVESTIGATION   /   LANGGRAPH</text>
+  <text x="40" y="92" class="title">How the agent investigates a case</text>
+  <text x="1160" y="88" text-anchor="end" class="detail">Limits on tools, time and model calls</text>
+
+  <!-- Graph routing, tool inputs and analyst handoff -->
+  <path class="edge" d="M344 212 H432"/>
+  <path class="edge" d="M768 212 H856"/>
+  <path class="edge" d="M544 292 V384"/>
+  <path class="edge" d="M656 384 V292"/>
+  <path class="edge" d="M344 464 H432"/>
+  <path class="edge" d="M1008 292 V384"/>
+  <rect x="776" y="184" width="72" height="24" fill="#071326"/>
+  <text class="label" text-anchor="middle" x="812" y="199">FINISH</text>
+  <rect x="450" y="320" width="84" height="24" fill="#071326"/>
+  <text class="label" text-anchor="middle" x="492" y="335">ACTION</text>
+  <rect x="666" y="320" width="104" height="24" fill="#071326"/>
+  <text class="label" text-anchor="middle" x="718" y="335">EVIDENCE</text>
+
+  <g>
+    <rect x="40" y="132" width="304" height="160" rx="16" class="node"/>
+    <text x="60" y="164" class="label">INPUT</text>
+    <text x="60" y="202" class="name">Case request</text>
+    <text x="60" y="238" class="detail">On demand or from an alert</text>
+    <text x="60" y="264" class="detail">Account, window and question</text>
+  </g>
+
+  <g>
+    <rect x="432" y="132" width="336" height="160" rx="16" class="node focus"/>
+    <text x="452" y="164" class="label">PLAN</text>
+    <text x="452" y="202" class="name">Choose the next step</text>
+    <text x="452" y="238" class="detail">Start with profile and history</text>
+    <text x="452" y="264" class="detail">Test hypotheses or finish</text>
+  </g>
+
+  <g>
+    <rect x="856" y="132" width="304" height="160" rx="16" class="node"/>
+    <text x="876" y="164" class="label">REPORT</text>
+    <text x="876" y="202" class="name">Check the evidence</text>
+    <text x="876" y="238" class="detail">Validate transaction IDs</text>
+    <text x="876" y="264" class="detail">Flag gaps and failed checks</text>
+  </g>
+
+  <g>
+    <rect x="40" y="384" width="304" height="160" rx="16" class="node"/>
+    <text x="60" y="416" class="label">DATA</text>
+    <text x="60" y="454" class="name">Transaction records</text>
+    <text x="60" y="490" class="detail">PostgreSQL snapshot</text>
+    <text x="60" y="516" class="detail">Local NetworkX graph</text>
+  </g>
+
+  <g>
+    <rect x="432" y="384" width="336" height="160" rx="16" class="node"/>
+    <text x="452" y="416" class="label">TOOL</text>
+    <text x="452" y="454" class="name">Run a registered tool</text>
+    <text x="452" y="490" class="detail">Query transfers or trace paths</text>
+    <text x="452" y="516" class="detail">Return results and tool events</text>
+  </g>
+
+  <g>
+    <rect x="856" y="384" width="304" height="160" rx="16" class="node"/>
+    <text x="876" y="416" class="label">OUTPUT</text>
+    <text x="876" y="454" class="name">Analyst review</text>
+    <text x="876" y="490" class="detail">Inspect findings and limits</text>
+    <text x="876" y="516" class="detail">Decide whether to follow up</text>
+  </g>
+
+  <!-- Shared state is a schema, not another execution step. -->
+  <path d="M40 584 H1160" stroke="#395677"/>
+  <text x="40" y="620" class="name">InvestigationState</text>
+  <text x="40" y="656" class="label">CASE</text>
+  <text x="40" y="684" class="detail">Account and scope</text>
+  <text x="254" y="656" class="label">REASONING</text>
+  <text x="254" y="684" class="detail">Hypotheses and action</text>
+  <text x="508" y="656" class="label">EXPLORATION</text>
+  <text x="508" y="684" class="detail">Graph and events</text>
+  <text x="744" y="656" class="label">EVIDENCE</text>
+  <text x="744" y="684" class="detail">Tool results</text>
+  <text x="964" y="656" class="label">CONTROL</text>
+  <text x="964" y="684" class="detail">Stop reason</text>
+</svg>

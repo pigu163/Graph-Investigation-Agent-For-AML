@@ -36,6 +36,7 @@ volume/
 # Local agent instructions
 AGENTS.md
 /.codex/
+AML_AGENT_SPEC.md
 
 # CodeGraph's machine-local semantic index.
 /.codegraph/

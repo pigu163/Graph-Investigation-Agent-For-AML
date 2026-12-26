@@ -1,0 +1,48 @@
+"""The bounded planning node that asks the Agent for the next investigation step."""
+
+import time
+from collections.abc import Callable
+
+from ..agents.investigator import SYSTEM_PROMPT, merge_hypotheses
+from ..errors import ModelBudgetExceeded
+from ..models import ModelDecision
+from ..tools import ACTIONS, GRAPH_ACTIONS
+
+
+def build_plan_node(decide: Callable, deadline: float, max_tools: int):
+    """Create a planner that validates model routing and hypothesis updates."""
+    def plan(state):
+        events = state.get("events", [])
+        if len(events) >= max_tools:
+            return {"next_action": "finish", "stop_reason": "tool_budget_exhausted"}
+        if time.monotonic() >= deadline:
+            return {"next_action": "finish", "stop_reason": "time_budget_exhausted"}
+        completed = {event["action"] for event in events}
+        available = [action for action in ACTIONS if action not in completed
+                     and (action not in GRAPH_ACTIONS or state.get("graph_data") is not None)]
+        # A baseline is required before an Agent can interpret local patterns.
+        for baseline in ("get_account_profile", "get_transactions"):
+            if baseline not in completed:
+                return {"next_action": baseline, "purpose": "Establish the account baseline."}
+        try:
+            decision = ModelDecision.model_validate(decide(SYSTEM_PROMPT, {
+                "case": state["case"], "evidence": state.get("evidence", []),
+                "events": events, "hypotheses": state.get("hypotheses", []),
+                "available_actions": available + ["finish"],
+                "remaining_seconds": max(0.001, deadline - time.monotonic()),
+            }))
+            if decision.action not in available + ["finish"]:
+                raise ValueError("Model returned an invalid action")
+        except ModelBudgetExceeded:
+            return {"next_action": "finish", "stop_reason": "model_budget_exhausted"}
+        except Exception as exc:  # noqa: BLE001 - preserve evidence on model failure.
+            status = getattr(exc, "code", None)
+            detail = f"HTTP_{status}" if isinstance(status, int) else type(exc).__name__
+            return {"next_action": "finish", "stop_reason": f"model_error: {detail}"}
+        update = {"hypotheses": merge_hypotheses(state.get("hypotheses", []), decision.hypotheses)}
+        if decision.action == "finish":
+            return {**update, "next_action": "finish", "stop_reason": "agent_finished"}
+        return {**update, "next_action": decision.action, "purpose": decision.purpose,
+                "next_question": decision.purpose, "decision": decision.model_dump()}
+
+    return plan

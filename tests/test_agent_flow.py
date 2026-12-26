@@ -1,0 +1,94 @@
+"""Small checks for the hypothesis loop and verified transaction selection."""
+
+import time
+
+import pytest
+
+from graph_investigation_agent_for_aml.agent.agents.investigator import merge_hypotheses
+from graph_investigation_agent_for_aml.agent.agents.scripted import scripted_decision
+from graph_investigation_agent_for_aml.agent.cli import normalize_model_payload
+from graph_investigation_agent_for_aml.agent.nodes.planning import build_plan_node
+from graph_investigation_agent_for_aml.agent.report import build_report
+
+
+def test_merge_keeps_a_benign_hypothesis():
+    merged = merge_hypotheses([], [{"id": "h1", "kind": "suspicious", "claim": "Rapid movement"}])
+    assert any(item["kind"] == "benign" for item in merged)
+
+
+def test_planner_accepts_hypotheses_and_action():
+    def decide(_prompt, _context):
+        return {"action": "expand_transaction_graph", "purpose": "Check local paths.", "hypotheses": [
+            {"id": "h1", "claim": "Rapid pass-through", "kind": "suspicious"},
+        ]}
+
+    node = build_plan_node(decide, time.monotonic() + 5, 8)
+    state = {"case": {}, "events": [{"action": "get_account_profile"}, {"action": "get_transactions"}],
+             "evidence": [], "graph_data": {}}
+    result = node(state)
+    assert result["next_action"] == "expand_transaction_graph"
+    assert any(item["kind"] == "benign" for item in result["hypotheses"])
+
+
+@pytest.fixture
+def tx():
+    return {"transaction_id": "T1", "event_time": "2026-01-01T09:01:00", "source_bank": "A",
+          "source_account": "A1", "destination_bank": "B", "destination_account": "B1",
+          "amount_paid": "100", "payment_currency": "USD", "amount_received": "100",
+          "receiving_currency": "USD"}
+
+
+def test_report_only_selects_transactions_verified_by_graph(tx):
+    report = build_report({"case": {}, "stop_reason": "agent_finished", "hypotheses": [], "evidence": [
+        {"tool": "expand_transaction_graph", "result": {"transactions": [tx]}},
+        {"tool": "detect_cycles", "result": [{"transactions": [tx]}]},
+    ]})
+    assert report["selected_transaction_ids"] == ["T1"]
+    assert report["conclusion"] == "review"
+
+
+@pytest.mark.parametrize("reason", ["agent_finished", "model_error: JSONDecodeError", "tool_budget_exhausted"])
+def test_no_pattern_analysis_is_insufficient(reason):
+    report = build_report({"case": {}, "stop_reason": reason, "evidence": []})
+    assert report["conclusion"] == "insufficient_data"
+
+
+@pytest.mark.parametrize("tool", ["detect_fan_in", "detect_fan_out"])
+@pytest.mark.parametrize("detected", [True, False, None])
+def test_fan_selection_requires_positive_detection_unless_triggered(tx, tool, detected):
+    state = {"case": {}, "stop_reason": "agent_finished", "evidence": [
+        {"tool": "expand_transaction_graph", "result": {"transactions": [tx]}},
+        {"tool": tool, "result": {"transactions": [tx], "detected": detected},
+         "scope": {"truncated": detected is None}},
+    ]}
+    report = build_report(state)
+    assert report["selected_transaction_ids"] == (["T1"] if detected else [])
+    assert report["conclusion"] == {True: "review", False: "no_additional_signal", None: "insufficient_data"}[detected]
+    state["case"]["transaction_id"] = "T1"
+    assert build_report(state)["selected_transaction_ids"] == ["T1"]
+
+
+@pytest.mark.parametrize("status", ["supported", "rejected"])
+def test_invalid_pattern_cannot_support_hypothesis(status):
+    report = build_report({"case": {}, "stop_reason": "agent_finished",
+                           "hypotheses": [{"claim": "Cycle", "status": status, "evidence_refs": [0]}],
+                           "evidence": [{"tool": "detect_cycles", "result": [{"transaction_id": "missing"}]}]})
+    assert report["validation_errors"]
+    assert report["hypotheses"][0]["evidence_refs"] == []
+    assert report["hypotheses"][0]["status"] == "inconclusive"
+
+
+def test_model_requires_explicit_action():
+    with pytest.raises(ValueError):
+        normalize_model_payload({"hypotheses": []})
+    for key in ("action", "next_action", "tool"):
+        assert normalize_model_payload({key: "finish"})["action"] == "finish"
+
+
+@pytest.mark.parametrize("scope,search,expected", [(True, False, "inconclusive"), (False, True, "inconclusive"),
+                                                  (False, False, "rejected")])
+def test_scripted_empty_rapid_result(scope, search, expected):
+    item = {"tool": "detect_rapid_pass_through", "result": [], "scope": {"truncated": scope},
+            "search_truncated": search}
+    decision = scripted_decision("", {"available_actions": ["finish"], "evidence": [item]})
+    assert decision["hypotheses"][0]["status"] == expected
