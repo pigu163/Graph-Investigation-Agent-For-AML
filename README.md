@@ -71,11 +71,11 @@ After initializing the database schema, start the optional queue worker with `do
 
 The diagram includes planned components as well as the current implementation.
 
-### LangGraph investigation loop
+### LangGraph agent architecture
 
-[![The planner selects a tool, receives evidence and routes the case to a report for analyst review.](image/aml-agent-architecture.svg)](image/aml-agent-architecture.svg)
+[![InvestigationState fields, node reads and writes, and conditional routing between plan, tool and report](image/aml-agent-architecture.svg)](image/aml-agent-architecture.svg)
 
-The planner first requests the account profile and transaction history. It then chooses a registered tool or ends the investigation. Each tool returns evidence and execution events through `InvestigationState`. The report checks transaction references against the local graph and flags incomplete analysis for the reviewer.
+Each node returns a partial update to `InvestigationState`. The diagram lists the fields each node can read or write across its branches. From `START`, the graph enters `plan`. When `next_action == "finish"`, it runs `report` and reaches `END`. Every other action runs `tool` and returns to `plan`.
 
 ## Layout
 
