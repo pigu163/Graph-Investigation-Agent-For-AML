@@ -1,12 +1,18 @@
 """Small checks for the hypothesis loop and verified transaction selection."""
 
 import time
+from unittest.mock import MagicMock
 
 import pytest
 
 from graph_investigation_agent_for_aml.agent.agents.investigator import merge_hypotheses
 from graph_investigation_agent_for_aml.agent.agents.scripted import scripted_decision
 from graph_investigation_agent_for_aml.agent.cli import normalize_model_payload
+from graph_investigation_agent_for_aml.agent.evaluation import (
+    compare_reports,
+    run_baseline,
+)
+from graph_investigation_agent_for_aml.agent.nodes import execution, planning
 from graph_investigation_agent_for_aml.agent.nodes.planning import build_plan_node
 from graph_investigation_agent_for_aml.agent.report import build_report
 
@@ -92,3 +98,33 @@ def test_scripted_empty_rapid_result(scope, search, expected):
             "search_truncated": search}
     decision = scripted_decision("", {"available_actions": ["finish"], "evidence": [item]})
     assert decision["hypotheses"][0]["status"] == expected
+
+
+def test_fixed_baseline_reports_pattern_outcomes(monkeypatch):
+    def execute(_conn, _case, action, _graph):
+        results = {"expand_transaction_graph": {"transactions": []},
+                   "detect_fan_in": {"detected": True}, "detect_rapid_pass_through": []}
+        return {"tool": action, "result": results.get(action, {})}
+
+    monkeypatch.setattr(execution, "execute", execute)
+    report, elapsed = run_baseline(MagicMock(), {}, max_tools=8, timeout_seconds=30)
+    comparison = compare_reports(report, report, agent_seconds=elapsed, baseline_seconds=elapsed)
+    assert comparison["baseline"]["hypotheses"] == {
+        "Concentrated incoming transfers": "indicator_observed",
+        "Rapid onward transfers": "indicator_not_observed",
+    }
+
+
+@pytest.mark.parametrize("action", ["finish", "expand_transaction_graph"])
+def test_expired_decision_cannot_finish_successfully_or_schedule_tool(monkeypatch, action):
+    clock = MagicMock()
+    clock.monotonic.return_value = 0
+    monkeypatch.setattr(planning, "time", clock)
+
+    def decide(_prompt, _context):
+        clock.monotonic.return_value = 10
+        return {"action": action, "purpose": "Check transfers."}
+
+    node = build_plan_node(decide, deadline=10, max_tools=8)
+    result = node({"case": {}, "events": [{"action": "get_account_profile"}, {"action": "get_transactions"}]})
+    assert result == {"next_action": "finish", "stop_reason": "time_budget_exhausted"}

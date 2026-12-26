@@ -39,7 +39,11 @@ def build_plan_node(decide: Callable, deadline: float, max_tools: int):
             status = getattr(exc, "code", None)
             detail = f"HTTP_{status}" if isinstance(status, int) else type(exc).__name__
             return {"next_action": "finish", "stop_reason": f"model_error: {detail}"}
-        update = {"hypotheses": merge_hypotheses(state.get("hypotheses", []), decision.hypotheses)}
+        if time.monotonic() >= deadline:
+            return {"next_action": "finish", "stop_reason": "time_budget_exhausted"}
+        update = {}
+        if decision.hypotheses:
+            update["hypotheses"] = merge_hypotheses(state.get("hypotheses", []), decision.hypotheses)
         if decision.action == "finish":
             return {**update, "next_action": "finish", "stop_reason": "agent_finished"}
         return {**update, "next_action": decision.action, "purpose": decision.purpose,

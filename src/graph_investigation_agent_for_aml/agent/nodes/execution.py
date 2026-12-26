@@ -26,10 +26,11 @@ def build_tool_node(connection, deadline: float):
                 graph_data = result
         except Exception as exc:  # noqa: BLE001 - keep partial evidence for analyst review.
             event.update(status="failed", error=type(exc).__name__)
-        updated = {**state, "events": state.get("events", []) + [event],
-                   "evidence": evidence, "graph_data": graph_data, "stop_reason": "in_progress"}
-        report = build_report(updated)
-        return {"events": updated["events"], "evidence": evidence, "graph_data": graph_data,
-                "hypotheses": report["hypotheses"]}
+        update = {"events": state.get("events", []) + [event], "evidence": evidence, "graph_data": graph_data}
+        # Keep deterministic summaries in the final report, out of the planner's hypothesis updates.
+        if state.get("hypotheses"):
+            report = build_report({**state, **update, "stop_reason": "in_progress"})
+            update["hypotheses"] = report["hypotheses"]
+        return update
 
     return run_tool
