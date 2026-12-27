@@ -10,7 +10,19 @@ from ..tools import ACTIONS, GRAPH_ACTIONS
 
 
 def build_plan_node(decide: Callable, deadline: float, max_tools: int):
-    """Create a planner that validates model routing and hypothesis updates."""
+    """Create the node that chooses the next investigation action.
+
+    Args:
+        decide: Callable receiving a prompt and evidence context.
+        deadline: Absolute deadline from time.monotonic().
+        max_tools: Maximum number of recorded tool events.
+
+    Returns:
+        A node callable that returns a partial state update.
+
+    Example:
+        >>> node = build_plan_node(decide, deadline, max_tools=8)  # doctest: +SKIP
+    """
     def plan(state):
         events = state.get("events", [])
         if len(events) >= max_tools:

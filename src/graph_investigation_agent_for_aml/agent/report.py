@@ -11,18 +11,37 @@ PATTERNS = ("detect_fan_in", "detect_fan_out", "detect_rapid_pass_through",
             "detect_reciprocal_flows", "detect_cycles", "trace_fund_flow")
 
 
-def _truncated(item):
-    return bool((item.get("scope") or {}).get("truncated") or item.get("search_truncated"))
-
-
 def _observed(item):
+    """Read whether a finding contains a pattern indicator.
+
+    Args:
+        item: Pattern evidence or a report finding.
+
+    Returns:
+        A boolean, or None for an inconclusive fan result.
+
+    Example:
+        >>> _observed({"tool": "detect_fan_in", "result": {"detected": False}})
+        False
+    """
     if item["tool"] in ("detect_fan_in", "detect_fan_out"):
         return item["result"].get("detected")
     return bool(item["result"])
 
 
 def _transactions(value):
-    """Walk nested pattern results, finding transaction-shaped objects."""
+    """Find transaction-shaped dictionaries in nested pattern results.
+
+    Args:
+        value: A nested dictionary, list, or scalar tool result.
+
+    Yields:
+        Dictionaries containing a transaction_id key.
+
+    Example:
+        >>> list(_transactions({"row": {"transaction_id": "T1"}}))
+        [{'transaction_id': 'T1'}]
+    """
     if isinstance(value, dict):
         if "transaction_id" in value:
             yield value
@@ -34,6 +53,19 @@ def _transactions(value):
 
 
 def build_report(state):
+    """Validate available pattern evidence and build a structured report.
+
+    Args:
+        state: Investigation state containing case, stop_reason, and optional
+            evidence, hypotheses, and events.
+
+    Returns:
+        A report with findings, verified transaction IDs, limitations, and status.
+
+    Example:
+        >>> build_report({"case": {}, "stop_reason": "agent_finished"})["conclusion"]
+        'insufficient_data'
+    """
     evidence = state.get("evidence", [])
     indexed = {item["tool"]: (index, item) for index, item in enumerate(evidence)}
     graph = indexed.get("expand_transaction_graph")
@@ -143,86 +175,6 @@ def build_report(state):
                             "Legitimate explanations require customer and business context."]}
 
 
-def render_report(report):
-    """Render the already validated report without asking a model to create facts."""
-    case = report["case"]
-    lines = ["# Investigation report", "",
-             f"Target: {case.get('dataset', 'unknown')} / {case.get('bank', 'unknown')} / {case.get('account', 'unknown')}",
-             f"Investigation window: [{case.get('start', 'unknown')}, {case.get('end', 'unknown')})",
-             f"Database availability cutoff: {case.get('as_of') or 'not set'}",
-             f"Stop reason: {report['stop_reason']}",
-             f"Analyst disposition: {report.get('conclusion', 'insufficient_data')}", "", "## Hypotheses"]
-    for hypothesis in report["hypotheses"]:
-        index = hypothesis["evidence_index"]
-        reference = f" (evidence[{index}])" if index is not None else ""
-        lines.append(f"- {hypothesis['hypothesis']}: {hypothesis['status'].replace('_', ' ')}{reference}.")
-    lines.extend(["", "## Investigation steps"])
-    for event in report["events"]:
-        lines.append(f"- {event['time']}: {event['action']} — {event['status']}.")
-    if not report["events"]:
-        lines.append("- No tools were executed.")
-    lines.extend(["", "## Account activity"])
-    profile = next(((i, item) for i, item in enumerate(report["evidence"]) if item["tool"] == "get_account_profile"), None)
-    if profile:
-        index, item = profile
-        lines.append(f"- Source: evidence[{index}]; counts cover the full selected window.")
-        for row in item["result"]["directions"]:
-            lines.append(f"- {row['direction']}: {row['transaction_count']} movements; {row['distinct_counterparty_count']} distinct external counterparties.")
-        for row in item["result"]["currencies"]:
-            lines.append(f"- {row['direction']} amount: {row['amount_sum']} {row['currency']}.")
-    else:
-        lines.append("- Account profile unavailable.")
-    lines.extend(["", "## Findings"])
-    for finding in report["findings"]:
-        lines.append(f"- {finding['tool']} (evidence[{finding['evidence_index']}]): "
-                     f"{len(finding['verified_transaction_ids'])} verified transaction references.")
-        if finding["tool"] in ("detect_cycles", "trace_fund_flow"):
-            for path in finding["result"][:5]:
-                ids = " → ".join(row["transaction_id"] for row in path["transactions"])
-                lines.append(f"  - {path['temporal_status']}: {ids}.")
-            if len(finding["result"]) > 5:
-                lines.append("  - Additional paths are available in JSON output.")
-    if not report["findings"]:
-        lines.append("- No verified pattern findings are available.")
-    lines.extend(["", "## Verified transaction evidence"])
-    graph = next((item for item in report["evidence"] if item["tool"] == "expand_transaction_graph"), None)
-    rows = {row["transaction_id"]: row for row in graph["result"]["transactions"]} if graph else {}
-    ids = report.get("selected_transaction_ids")
-    if ids is None:
-        ids = sorted({txid for finding in report["findings"] for txid in finding["verified_transaction_ids"]})
-    # ponytail: keep reports readable by showing at most 20 details; JSON retains all evidence.
-    for txid in ids[:20]:
-        row = rows[txid]
-        lines.append(f"- {txid}: {row.get('event_time', 'unknown')}; "
-                     f"{row.get('source_bank', '?')}/{row.get('source_account', '?')} → "
-                     f"{row.get('destination_bank', '?')}/{row.get('destination_account', '?')}; "
-                     f"paid {row.get('amount_paid', '?')} {row.get('payment_currency', '?')}; "
-                     f"received {row.get('amount_received', '?')} {row.get('receiving_currency', '?')}.")
-    if not ids:
-        lines.append("- No verified transaction references are available.")
-    if len(ids) > 20:
-        lines.append(f"- Showing 20 of {len(ids)} referenced transactions; use JSON output for the full structured evidence.")
-    if comparison := report.get("comparison"):
-        lines.extend(["", "## Fixed baseline comparison"])
-        for label in ("agent", "baseline"):
-            result = comparison[label]
-            lines.append(f"- {label}: {result['tool_calls']} tool calls, {result['elapsed_seconds']} seconds, "
-                         f"{result['validation_errors']} validation errors; stop: {result['stop_reason']}.")
-            for hypothesis, status in result["hypotheses"].items():
-                lines.append(f"  - {hypothesis}: {status.replace('_', ' ')}.")
-        lines.extend(f"- {item}" for item in comparison["limitations"])
-    if model := report.get("model"):
-        lines.extend(["", "## Model usage",
-                      (f"- Provider: {model['provider']}; model: {model.get('model_id', 'unknown')}; requests: {model['requests']}; "
-                      f"reported input tokens: {model['usage']['prompt_tokens']}; "
-                      f"reported output tokens: {model['usage']['completion_tokens']}." ),
-                      f"- {model['usage_limitation']}"])
-    lines.extend(["", "## Limitations and follow-up"])
-    lines.extend(f"- {item}" for item in report["limitations"] + report["next_steps"])
-    lines.append("- Possible legitimate explanations include routine business collections or treasury transfers; customer context is needed to assess them.")
-    for finding in report["findings"]:
-        if _truncated(finding):
-            lines.append(f"- {finding['tool']} was truncated; absence of further results is inconclusive.")
-    if report["validation_errors"]:
-        lines.append("- Some findings failed transaction evidence validation and were excluded.")
-    return "\n".join(lines) + "\n"
+# Keep the existing import path available to API and CLI consumers.
+from .report_rendering import _truncated
+from .report_rendering import render_report as render_report  # noqa: PLC0414

@@ -8,7 +8,20 @@ from .reasoning import ReasoningState
 
 
 class InvestigationState(CaseState, ReasoningState, ExplorationState, EvidenceState, ControlState, total=False):
-    """Shared LangGraph state with unrelated concerns kept in separate groups."""
+    """Shared state passed between the plan, tool, and report nodes.
+
+        build_graph uses this combined TypedDict as its StateGraph schema. The
+        inherited groups define case, reasoning, exploration, evidence, and
+        control fields. Keys are optional in the schema, though nodes still
+        require the inputs they use.
+
+    Attributes:
+        report: Structured result written by the report node and read by the
+            CLI or API after graph completion.
+
+    Example:
+        >>> state: InvestigationState = {"case": {}, "evidence": [], "events": []}
+    """
 
     report: dict
 

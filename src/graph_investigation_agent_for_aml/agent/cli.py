@@ -1,9 +1,7 @@
 """Run an on-demand case: python -m graph_investigation_agent_for_aml.agent.cli --help."""
 import argparse
 import json
-import os
 import time
-import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -12,145 +10,27 @@ import psycopg
 from pydantic import ValidationError
 
 from .agents.scripted import scripted_decision
-from .errors import ModelBudgetExceeded
 from .evaluation import compare_reports, run_baseline
 from .graph import build_graph
+from .model_client import load_key, model_decision
+from .model_client import normalize_model_payload as normalize_model_payload  # noqa: PLC0414
 from .models import InvestigationRequest
 from .report import render_report
 
 
-def normalize_model_payload(payload):
-    """Map common provider JSON variants to the strict decision schema."""
-    def text_list(value):
-        if isinstance(value, str):
-            return [value]
-        if isinstance(value, list):
-            return [item for item in value if isinstance(item, str)]
-        return []
-
-    def int_list(value):
-        if isinstance(value, int) and not isinstance(value, bool):
-            return [value]
-        if isinstance(value, list):
-            return [item for item in value if isinstance(item, int) and not isinstance(item, bool)]
-        return []
-
-    if not isinstance(payload, dict):
-        raise TypeError("Model response must be a JSON object")
-    action = payload.get("action", payload.get("next_action", payload.get("tool")))
-    if not isinstance(action, str) or not action.strip():
-        raise ValueError("Model response requires an explicit action")
-    purpose = payload.get("purpose", payload.get("reason", "Continue the bounded investigation."))
-    raw_hypotheses = payload.get("hypotheses", [])
-    if isinstance(raw_hypotheses, dict):
-        raw_hypotheses = [raw_hypotheses]
-    hypotheses = []
-    for index, item in enumerate(raw_hypotheses if isinstance(raw_hypotheses, list) else []):
-        if isinstance(item, str):
-            item = {"claim": item}
-        if not isinstance(item, dict):
-            continue
-        claim = item.get("claim", item.get("hypothesis", item.get("description")))
-        if not isinstance(claim, str) or not claim.strip():
-            continue
-        kind = item.get("kind", "data_limit")
-        if kind not in {"suspicious", "benign", "data_limit"}:
-            kind = "data_limit"
-        status = item.get("status", "proposed")
-        if status not in {"proposed", "investigating", "supported", "rejected", "inconclusive", "unverifiable"}:
-            status = "proposed"
-        hypotheses.append({
-            "id": str(item.get("id", f"model_hypothesis_{index + 1}")),
-            "claim": claim,
-            "kind": kind,
-            "support_if": text_list(item.get("support_if", [])),
-            "contradict_if": text_list(item.get("contradict_if", [])),
-            "alternatives": text_list(item.get("alternatives", [])),
-            "status": status,
-            "evidence_refs": int_list(item.get("evidence_refs", [])),
-        })
-    return {"action": action, "purpose": str(purpose), "hypotheses": hypotheses[:3]}
-
-
-def load_key(name="DS_key"):
-    """Read only the requested key; never load or print unrelated credentials."""
-    key = os.environ.get(name)
-    if not key and Path(".env").exists():
-        for line in Path(".env").read_text().splitlines():
-            env_name, separator, value = line.removeprefix("export ").partition("=")
-            if separator and env_name.strip() == name:
-                key = value.strip().strip("\"'")
-                break
-    if not key:
-        raise ValueError(f"Set {name} in .env or the environment")
-    return key
-
-
-def model_decision(key, max_calls=3, model=None):
-    """Call the selected OpenAI-compatible endpoint using the standard library."""
-    if not 1 <= max_calls <= 20:
-        raise ValueError("Model call limit must be between 1 and 20")
-    if model is None:
-        model = "deepseek-flash"
-    if not model.strip():
-        raise ValueError("Model ID must not be empty")
-    url = "https://api.deepseek.com/chat/completions"
-    calls = 0
-    def decide(system_prompt, context):
-        nonlocal calls
-        # Limit requests, including unsuccessful attempts, before contacting the provider.
-        if calls >= max_calls:
-            raise ModelBudgetExceeded("Model request limit reached")
-        # Keep the full evidence in state and the report; send bounded summaries
-        # to the model so a large subgraph cannot exhaust its context window.
-        summarized = []
-        for item in context["evidence"]:
-            compact = dict(item)
-            if item["tool"] == "expand_transaction_graph":
-                compact["result"] = "Graph retained in state; scope contains its size and limits."
-            else:
-                encoded = json.dumps(compact.get("result"), ensure_ascii=False)
-                if len(encoded) > 12000:
-                    compact["result"] = {"preview": encoded[:12000], "preview_truncated": True}
-            summarized.append(compact)
-        context = {**context, "evidence": summarized}
-        body = json.dumps({"model": model, "messages": [{"role": "system", "content": system_prompt},
-                           {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
-                           "temperature": 0, "max_tokens": 2048, "response_format": {"type": "json_object"},
-                           "thinking": {"type": "disabled"}}).encode()
-        request = urllib.request.Request(url, data=body,
-                                        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-        calls += 1
-        decide.calls = calls
-        # A single request may not consume more than the remaining case budget.
-        request_timeout = min(30, max(0.001, context.get("remaining_seconds", 30)))
-        with urllib.request.urlopen(request, timeout=request_timeout) as response:
-            data = json.load(response)
-        usage = data.get("usage", {})
-        for key_name in ("prompt_tokens", "completion_tokens"):
-            if isinstance(usage.get(key_name), int):
-                decide.usage[key_name] += usage[key_name]
-        content = data["choices"][0]["message"]["content"]
-        try:
-            payload = json.loads(content)
-        except json.JSONDecodeError:
-            cleaned = content.strip()
-            if cleaned.startswith("```"):
-                cleaned = cleaned.split("\n", 1)[1] if "\n" in cleaned else cleaned
-                cleaned = cleaned.rsplit("```", 1)[0].strip()
-            start, end = cleaned.find("{"), cleaned.rfind("}")
-            if start < 0 or end <= start:
-                raise
-            payload = json.loads(cleaned[start:end + 1])
-        return normalize_model_payload(payload)
-    decide.model = model
-    decide.calls = 0
-    decide.usage = {"prompt_tokens": 0, "completion_tokens": 0}
-    return decide
-
-
 def report_exit_code(report):
-    """Keep partial evidence while signalling failures and incomplete budgets."""
+    """Translate a report outcome into a command exit code.
+
+    Args:
+        report: Structured report with stop reason, validation errors, and events.
+
+    Returns:
+        0 for completion, 1 for errors, or 2 for an incomplete budget stop.
+
+    Example:
+        >>> report_exit_code({"stop_reason": "agent_finished", "validation_errors": [], "events": []})
+        0
+    """
     if (report["stop_reason"].startswith("model_error:") or report["validation_errors"]
             or any(event["status"] == "failed" for event in report["events"])):
         return 1
@@ -160,6 +40,14 @@ def report_exit_code(report):
 
 
 def main():
+    """Parse arguments and execute one on-demand investigation.
+
+    Returns:
+        A process exit code describing completion, failure, or partial results.
+
+    Example:
+        Run ``python -m graph_investigation_agent_for_aml.agent.cli --help``.
+    """
     parser = argparse.ArgumentParser(description="Investigate stored transactions with a bounded LangGraph agent.")
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--bank", required=True)

@@ -8,7 +8,18 @@ from ..tools import execute
 
 
 def build_tool_node(connection, deadline: float):
-    """Create a node that runs only registered tools within the case budget."""
+    """Create the node that executes the selected analytical tool.
+
+    Args:
+        connection: PostgreSQL connection used by tools.
+        deadline: Absolute deadline from time.monotonic().
+
+    Returns:
+        A node callable that records the event and any tool evidence.
+
+    Example:
+        >>> node = build_tool_node(connection, deadline)  # doctest: +SKIP
+    """
     def run_tool(state):
         action = state["next_action"]
         event = {"action": action, "purpose": state.get("purpose", ""),

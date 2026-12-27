@@ -1,14 +1,6 @@
 """Prompt and small deterministic guards for the single investigator Agent."""
 
-SYSTEM_PROMPT = """You are an evidence-grounded transaction investigator.
-Return JSON with action, purpose, and hypotheses. action is one available action or finish.
-Each hypothesis has id, claim, kind, support_if, contradict_if, alternatives, status, and evidence_refs.
-Keep at least one benign or data-limitation hypothesis in every investigation.
-Use only the supplied case and verified tool results. Choose one discriminating question at a time.
-Update hypothesis status after each tool result. Use evidence_refs only for supplied evidence indexes.
-Investigate adaptive local graph evidence. A suspicious pattern is an indicator for analyst review, not proof of crime.
-Never invent accounts, transactions, amounts, paths, scores, or tool outputs.
-Return exactly one compact JSON object with no Markdown fences or explanatory prose."""
+from ...prompts import SYSTEM_PROMPT as SYSTEM_PROMPT  # noqa: PLC0414
 
 BENIGN_HYPOTHESIS = {
     "id": "benign_business_activity",
@@ -23,7 +15,19 @@ BENIGN_HYPOTHESIS = {
 
 
 def merge_hypotheses(current: list[dict], proposed: list[dict]) -> list[dict]:
-    """Merge model updates by id and preserve a required benign explanation."""
+    """Merge hypothesis updates and retain a benign or data-limitation explanation.
+
+    Args:
+        current: Existing hypothesis dictionaries.
+        proposed: New dictionaries or Pydantic hypothesis models.
+
+    Returns:
+        Merged hypotheses keyed by ID, including a benign default when needed.
+
+    Example:
+        >>> any(h["kind"] == "benign" for h in merge_hypotheses([], []))
+        True
+    """
     def as_dict(item):
         return item.model_dump() if hasattr(item, "model_dump") else dict(item)
 

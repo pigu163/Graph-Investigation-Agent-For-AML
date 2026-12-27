@@ -4,7 +4,19 @@ from .investigator import BENIGN_HYPOTHESIS
 
 
 def scripted_decision(_system_prompt, context):
-    """Choose a bounded tool sequence without sending transaction data anywhere."""
+    """Select an offline action and update the rapid pass-through hypothesis.
+
+    Args:
+        _system_prompt: Unused prompt, accepted for the model adapter interface.
+        context: Mapping containing available_actions and optional evidence.
+
+    Returns:
+        A decision dictionary with action, purpose, and hypotheses.
+
+    Example:
+        >>> scripted_decision("", {"available_actions": ["finish"]})["action"]
+        'finish'
+    """
     preferred = ("expand_transaction_graph", "detect_fan_in", "detect_fan_out",
                  "detect_rapid_pass_through", "detect_cycles")
     action = next((name for name in preferred if name in context["available_actions"]), "finish")
