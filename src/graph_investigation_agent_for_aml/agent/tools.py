@@ -12,7 +12,23 @@ GRAPH_ACTIONS = set(ACTIONS[4:])
 
 
 def execute(connection, case, action, graph_data):
-    """Execute only predefined functions with fixed bounds and a fixed target."""
+    """Run a registered analytical tool within the case scope.
+
+    Args:
+        connection: PostgreSQL connection for transaction queries.
+        case: Dataset, account, time window, and optional as_of cutoff.
+        action: Name of an action in ACTIONS.
+        graph_data: Previously expanded graph, required by graph actions.
+
+    Returns:
+        The selected tool's structured evidence dictionary.
+
+    Raises:
+        ValueError: If the action is unknown or graph data is missing.
+
+    Example:
+        >>> evidence = execute(connection, case, "get_transactions", None)  # doctest: +SKIP
+    """
     if action not in ACTIONS:
         raise ValueError("Unknown investigation tool")
     args = (connection, case["dataset"], case["bank"], case["account"],

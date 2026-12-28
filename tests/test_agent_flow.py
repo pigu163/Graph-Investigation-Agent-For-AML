@@ -18,11 +18,19 @@ from graph_investigation_agent_for_aml.agent.report import build_report, render_
 
 
 def test_merge_keeps_a_benign_hypothesis():
+    """Check hypothesis merging so legitimate explanations remain available.
+
+    Given only a suspicious hypothesis, a benign hypothesis is added.
+    """
     merged = merge_hypotheses([], [{"id": "h1", "kind": "suspicious", "claim": "Rapid movement"}])
     assert any(item["kind"] == "benign" for item in merged)
 
 
 def test_planner_accepts_hypotheses_and_action():
+    """Check planner handling of a valid model decision after baseline tools.
+
+    The selected graph expansion is retained and a benign hypothesis is present.
+    """
     def decide(_prompt, _context):
         return {"action": "expand_transaction_graph", "purpose": "Check local paths.", "hypotheses": [
             {"id": "h1", "claim": "Rapid pass-through", "kind": "suspicious"},
@@ -45,6 +53,10 @@ def tx():
 
 
 def test_report_only_selects_transactions_verified_by_graph(tx):
+    """Check that a cycle finding can reference a transaction in the graph evidence.
+
+    The verified transaction is selected and the conclusion requests review.
+    """
     report = build_report({"case": {}, "stop_reason": "agent_finished", "hypotheses": [], "evidence": [
         {"tool": "expand_transaction_graph", "result": {"transactions": [tx]}},
         {"tool": "detect_cycles", "result": [{"transactions": [tx]}]},
@@ -55,6 +67,10 @@ def test_report_only_selects_transactions_verified_by_graph(tx):
 
 @pytest.mark.parametrize("reason", ["agent_finished", "model_error: JSONDecodeError", "tool_budget_exhausted"])
 def test_no_pattern_analysis_is_insufficient(reason):
+    """Check reports without pattern evidence across several stop reasons.
+
+    Every case is classified as insufficient data.
+    """
     report = build_report({"case": {}, "stop_reason": reason, "evidence": []})
     assert report["conclusion"] == "insufficient_data"
 
@@ -62,6 +78,11 @@ def test_no_pattern_analysis_is_insufficient(reason):
 @pytest.mark.parametrize("tool", ["detect_fan_in", "detect_fan_out"])
 @pytest.mark.parametrize("detected", [True, False, None])
 def test_fan_selection_requires_positive_detection_unless_triggered(tx, tool, detected):
+    """Check how fan-in and fan-out detection affect transaction selection.
+
+    Positive detections select the transaction, negative or unknown results do not,
+    and a verified triggering transaction remains selected in every case.
+    """
     state = {"case": {}, "stop_reason": "agent_finished", "evidence": [
         {"tool": "expand_transaction_graph", "result": {"transactions": [tx]}},
         {"tool": tool, "result": {"transactions": [tx], "detected": detected},
@@ -76,6 +97,10 @@ def test_fan_selection_requires_positive_detection_unless_triggered(tx, tool, de
 
 @pytest.mark.parametrize("status", ["supported", "rejected"])
 def test_invalid_pattern_cannot_support_hypothesis(status):
+    """Check that malformed cycle evidence cannot justify a hypothesis.
+
+    The report records a validation error, removes the reference and marks it inconclusive.
+    """
     report = build_report({"case": {}, "stop_reason": "agent_finished",
                            "hypotheses": [{"claim": "Cycle", "status": status, "evidence_refs": [0]}],
                            "evidence": [{"tool": "detect_cycles", "result": [{"transaction_id": "missing"}]}]})
@@ -85,6 +110,10 @@ def test_invalid_pattern_cannot_support_hypothesis(status):
 
 
 def test_model_requires_explicit_action():
+    """Check model response normalization for missing and alternate action fields.
+
+    Missing action raises ValueError and each accepted field normalizes to finish.
+    """
     with pytest.raises(ValueError):
         normalize_model_payload({"hypotheses": []})
     for key in ("action", "next_action", "tool"):
@@ -94,6 +123,10 @@ def test_model_requires_explicit_action():
 @pytest.mark.parametrize("scope,search,expected", [(True, False, "inconclusive"), (False, True, "inconclusive"),
                                                   (False, False, "rejected")])
 def test_scripted_empty_rapid_result(scope, search, expected):
+    """Check the scripted decision after an empty rapid pass-through search.
+
+    Truncated searches remain inconclusive and a complete empty search is rejected.
+    """
     item = {"tool": "detect_rapid_pass_through", "result": [], "scope": {"truncated": scope},
             "search_truncated": search}
     decision = scripted_decision("", {"available_actions": ["finish"], "evidence": [item]})
@@ -101,6 +134,10 @@ def test_scripted_empty_rapid_result(scope, search, expected):
 
 
 def test_fixed_baseline_reports_pattern_outcomes(monkeypatch):
+    """Check the fixed baseline and comparison using controlled tool results.
+
+    Fan-in is reported as observed and rapid onward transfers as not observed.
+    """
     def execute(_conn, _case, action, _graph):
         results = {"expand_transaction_graph": {"transactions": []},
                    "detect_fan_in": {"detected": True}, "detect_rapid_pass_through": []}
@@ -117,6 +154,10 @@ def test_fixed_baseline_reports_pattern_outcomes(monkeypatch):
 
 @pytest.mark.parametrize("action", ["finish", "expand_transaction_graph"])
 def test_expired_decision_cannot_finish_successfully_or_schedule_tool(monkeypatch, action):
+    """Check decisions returned after the investigation deadline.
+
+    Both finish and tool actions stop with time_budget_exhausted.
+    """
     clock = MagicMock()
     clock.monotonic.return_value = 0
     monkeypatch.setattr(planning, "time", clock)
@@ -137,6 +178,11 @@ def test_expired_decision_cannot_finish_successfully_or_schedule_tool(monkeypatc
     ({"tool": "detect_rapid_pass_through", "result": []}, "rejected"),
 ])
 def test_model_rejection_requires_complete_search(finding, expected):
+    """Check that rejection requires a complete negative pattern search.
+
+    Truncated results become inconclusive, complete empty results remain rejected,
+    and the report summary and rendering include the resulting status.
+    """
     report = build_report({
         "case": {}, "stop_reason": "agent_finished", "evidence": [finding],
         "hypotheses": [{"claim": "Pattern present", "status": "rejected", "evidence_refs": [0]}],
@@ -147,6 +193,10 @@ def test_model_rejection_requires_complete_search(finding, expected):
 
 
 def test_truncated_search_preserves_observed_indicator():
+    """Check positive fan-out evidence from a truncated graph.
+
+    An already observed indicator still supports the hypothesis.
+    """
     report = build_report({
         "case": {}, "stop_reason": "agent_finished",
         "evidence": [{"tool": "detect_fan_out", "result": {"detected": True}, "scope": {"truncated": True}}],

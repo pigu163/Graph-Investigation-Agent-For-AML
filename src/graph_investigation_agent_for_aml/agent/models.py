@@ -9,7 +9,20 @@ NonEmptyText = Annotated[str, Field(min_length=1)]
 
 
 class InvestigationRequest(BaseModel):
-    """Source-local event times are distinct from the aware storage cutoff."""
+    """Validate an account investigation request.
+
+    Attributes:
+        dataset: Source dataset identifier.
+        bank: Bank identifier, preserved as a string.
+        account: Account identifier, preserved as a string.
+        question: Investigation request.
+        start: Inclusive timezone-naive source event time.
+        end: Exclusive timezone-naive source event time after start.
+        as_of: Optional timezone-aware storage cutoff.
+
+    Example:
+        >>> request = InvestigationRequest(dataset="d", bank="1", account="01", question="Review", start="2024-01-01T00:00:00", end="2024-01-02T00:00:00")
+    """
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     dataset: NonEmptyText
@@ -42,7 +55,17 @@ class InvestigationRequest(BaseModel):
 
 
 class ModelDecision(BaseModel):
-    """Validate a bounded action and the Agent's current hypothesis updates."""
+    """Validate a model-selected action and hypothesis updates.
+
+    Attributes:
+        action: Nonempty action name; the planner checks availability.
+        purpose: Short explanation of the action.
+        hypotheses: Up to three hypothesis updates.
+
+    Example:
+        >>> ModelDecision(action="finish", purpose="Evidence reviewed").action
+        'finish'
+    """
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
 
     action: NonEmptyText
@@ -51,7 +74,22 @@ class ModelDecision(BaseModel):
 
 
 class HypothesisDecision(BaseModel):
-    """A falsifiable explanation linked to evidence indexes from this case."""
+    """Represent a falsifiable explanation and its evidence references.
+
+    Attributes:
+        id: Stable hypothesis identifier.
+        claim: The explanation being investigated.
+        kind: Suspicious, benign, or data-limitation explanation.
+        support_if: Conditions that would support the claim.
+        contradict_if: Conditions that would contradict the claim.
+        alternatives: Other explanations to consider.
+        status: Current investigation status.
+        evidence_refs: Indexes into the case evidence list.
+
+    Example:
+        >>> HypothesisDecision(id="h1", claim="Routine settlement", kind="benign").status
+        'proposed'
+    """
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, strict=True)
 
     id: NonEmptyText

@@ -13,7 +13,24 @@ __all__ = ["SYSTEM_PROMPT", "ModelBudgetExceeded", "build_graph"]
 
 
 def build_graph(connection, decide: Callable, *, max_tools=8, timeout_seconds=120):
-    """Build one graph for one case. `decide` is the model adapter, not a LangChain agent."""
+    """Build the bounded plan, tool, and report workflow.
+
+    Args:
+        connection: PostgreSQL connection used by analytical tools.
+        decide: Callable receiving the system prompt and current context.
+        max_tools: Maximum number of tool events, from 1 to 20.
+        timeout_seconds: Time budget measured from graph construction.
+
+    Returns:
+        A compiled LangGraph ready to invoke with an investigation state.
+
+    Raises:
+        ValueError: If the tool or time budget is invalid.
+
+    Example:
+        >>> graph = build_graph(connection, decide, max_tools=8)  # doctest: +SKIP
+        >>> result = graph.invoke({"case": case, "events": [], "evidence": []})  # doctest: +SKIP
+    """
     if not 1 <= max_tools <= 20 or timeout_seconds <= 0:
         raise ValueError("Invalid investigation budget")
     deadline = time.monotonic() + timeout_seconds

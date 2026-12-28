@@ -59,7 +59,7 @@ def main():
                             available_at = now() + interval '2 seconds'
                         WHERE alert_id = %s AND party = %s
                     """, (status, str(exc.detail), row["alert_id"], row["party"]))
-                except Exception:
+                except Exception:  # noqa: BLE001 - persist unexpected failures for retry.
                     owner.execute("""
                         UPDATE investigation_queue SET status = 'failed', error = %s, updated_at = now()
                         WHERE alert_id = %s AND party = %s
