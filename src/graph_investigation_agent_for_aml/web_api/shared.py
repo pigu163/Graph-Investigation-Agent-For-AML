@@ -7,6 +7,7 @@ from typing import Annotated
 import psycopg
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 
 app = FastAPI(title="AML investigation API")
@@ -20,6 +21,10 @@ def authorize(authorization: Annotated[str | None, Header()] = None):
     if token and not secrets.compare_digest(authorization or "", f"Bearer {token}"):
         raise HTTPException(status_code=401, detail="Authentication required")
 
+
+@app.exception_handler(psycopg.Error)
+async def database_unavailable(request, exc):
+    return JSONResponse(status_code=503, content={"detail": "Database unavailable or schema not initialized"})
 
 
 def db_connect():

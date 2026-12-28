@@ -1,8 +1,7 @@
 """Validate external investigation requests and model decisions."""
-from datetime import datetime
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NaiveDatetime, model_validator
 
 # Account identifiers remain strings: leading zeroes are meaningful.
 NonEmptyText = Annotated[str, Field(min_length=1)]
@@ -29,23 +28,9 @@ class InvestigationRequest(BaseModel):
     bank: NonEmptyText
     account: NonEmptyText
     question: NonEmptyText
-    start: datetime
-    end: datetime
-    as_of: datetime | None = None
-
-    @field_validator("start", "end")
-    @classmethod
-    def event_time_is_naive(cls, value: datetime) -> datetime:
-        if value.utcoffset() is not None:
-            raise ValueError("Source event time must not include a timezone")
-        return value
-
-    @field_validator("as_of")
-    @classmethod
-    def cutoff_is_aware(cls, value: datetime | None) -> datetime | None:
-        if value is not None and value.utcoffset() is None:
-            raise ValueError("Storage cutoff must include a timezone")
-        return value
+    start: NaiveDatetime
+    end: NaiveDatetime
+    as_of: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def ordered_window(self) -> Self:

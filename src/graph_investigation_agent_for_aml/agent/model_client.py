@@ -167,14 +167,11 @@ def model_decision(key, max_calls=3, model=None):
         try:
             payload = json.loads(content)
         except json.JSONDecodeError:
-            cleaned = content.strip()
-            if cleaned.startswith("```"):
-                cleaned = cleaned.split("\n", 1)[1] if "\n" in cleaned else cleaned
-                cleaned = cleaned.rsplit("```", 1)[0].strip()
-            start, end = cleaned.find("{"), cleaned.rfind("}")
+            # Some responses wrap the JSON object in Markdown.
+            start, end = content.find("{"), content.rfind("}")
             if start < 0 or end <= start:
                 raise
-            payload = json.loads(cleaned[start:end + 1])
+            payload = json.loads(content[start:end + 1])
         return normalize_model_payload(payload)
     decide.model = model
     decide.calls = 0

@@ -1,4 +1,14 @@
--- Source timestamps are intentionally stored without an invented timezone.
+/*
+Purpose: Create PostgreSQL tables for streaming features, alerts and cases.
+Run this schema before starting the streaming jobs or API.
+Business event times use TIMESTAMP because the source timezone is unspecified;
+processing and audit timestamps use TIMESTAMPTZ.
+*/
+/*
+Store one account's hourly features per dataset, currency and feature version.
+The primary key supports idempotent upserts. Net inflow is incoming minus
+outgoing for the window; it is not the account's balance.
+*/
 CREATE TABLE IF NOT EXISTS account_window_features (
     source_dataset TEXT NOT NULL,
     bank_id TEXT NOT NULL,
@@ -18,7 +28,22 @@ CREATE TABLE IF NOT EXISTS account_window_features (
                  window_start, window_end, feature_version)
 );
 
--- One record per affected account movement; the original event remains queryable.
+/*
+Add directional amount statistics to existing installations. Rows created
+before these statistics existed retain NULL instead of an invented value.
+*/
+ALTER TABLE account_window_features
+    ADD COLUMN IF NOT EXISTS in_amount_avg NUMERIC(38, 8),
+    ADD COLUMN IF NOT EXISTS in_amount_min NUMERIC(38, 8),
+    ADD COLUMN IF NOT EXISTS in_amount_max NUMERIC(38, 8),
+    ADD COLUMN IF NOT EXISTS out_amount_avg NUMERIC(38, 8),
+    ADD COLUMN IF NOT EXISTS out_amount_min NUMERIC(38, 8),
+    ADD COLUMN IF NOT EXISTS out_amount_max NUMERIC(38, 8);
+
+/*
+Record account movements that arrived too late for the streaming feature window.
+Each row retains the original event for inspection or a controlled rebuild.
+*/
 CREATE TABLE IF NOT EXISTS late_transaction_movements (
     transaction_id TEXT NOT NULL,
     source_dataset TEXT NOT NULL,
@@ -32,6 +57,10 @@ CREATE TABLE IF NOT EXISTS late_transaction_movements (
     PRIMARY KEY (transaction_id, source_dataset, bank_id, account_id, currency, direction)
 );
 
+/*
+Record a repeated transaction ID whose business fields differ from the first
+event seen by Flink. Fingerprints and the conflicting event support inspection.
+*/
 CREATE TABLE IF NOT EXISTS flink_transaction_conflicts (
     transaction_id TEXT NOT NULL,
     original_fingerprint TEXT NOT NULL,
@@ -41,7 +70,11 @@ CREATE TABLE IF NOT EXISTS flink_transaction_conflicts (
     PRIMARY KEY (transaction_id, original_fingerprint, conflicting_fingerprint)
 );
 
--- One idempotent rule crossing; payload contains only public transaction fields.
+/*
+Store each rule alert under a stable alert_id. The payload contains the rule,
+observed value, threshold and triggering transaction. detected_at records when
+the alert was stored, which can differ from the transaction's event_time.
+*/
 CREATE TABLE IF NOT EXISTS risk_alerts (
     alert_id TEXT PRIMARY KEY,
     source_dataset TEXT NOT NULL,
@@ -50,8 +83,13 @@ CREATE TABLE IF NOT EXISTS risk_alerts (
     payload JSONB NOT NULL,
     detected_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+-- Support recent-alert queries ordered by detection time and alert ID.
 CREATE INDEX IF NOT EXISTS idx_risk_alerts_detected ON risk_alerts (detected_at DESC, alert_id);
 
+/*
+Store an investigation case, its current status, report and any error or
+analyst disposition. created_at and updated_at track case persistence.
+*/
 CREATE TABLE IF NOT EXISTS investigation_cases (
     case_id UUID PRIMARY KEY,
     case_data JSONB NOT NULL,
@@ -63,6 +101,11 @@ CREATE TABLE IF NOT EXISTS investigation_cases (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+/*
+Optionally store a model score and the feature values used for a transaction.
+feature_cutoff records the time boundary used for feature generation; the key
+keeps one score per transaction and model version.
+*/
 CREATE TABLE IF NOT EXISTS transaction_scores (
     source_dataset TEXT NOT NULL,
     transaction_id TEXT NOT NULL,
@@ -73,8 +116,14 @@ CREATE TABLE IF NOT EXISTS transaction_scores (
     scored_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (source_dataset, transaction_id, model_version)
 );
+-- Add feature provenance to databases created before that column existed.
 ALTER TABLE transaction_scores ADD COLUMN IF NOT EXISTS features JSONB;
 
+/*
+Queue analyst-requested investigations for an alert and its sender or recipient.
+Priority and available_at control dispatch order and retry eligibility; status,
+case_id and error retain the outcome of processing.
+*/
 CREATE TABLE IF NOT EXISTS investigation_queue (
     alert_id TEXT NOT NULL REFERENCES risk_alerts(alert_id),
     party TEXT NOT NULL CHECK (party IN ('sender', 'recipient')),
@@ -87,4 +136,22 @@ CREATE TABLE IF NOT EXISTS investigation_queue (
     available_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (alert_id, party)
 );
+-- Add retry scheduling to databases created before available_at existed.
 ALTER TABLE investigation_queue ADD COLUMN IF NOT EXISTS available_at TIMESTAMPTZ NOT NULL DEFAULT now();
+
+-- A grouped account window can be queued once even when its anchor changes.
+ALTER TABLE investigation_queue ADD COLUMN IF NOT EXISTS group_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_investigation_queue_group ON investigation_queue (group_id);
+
+-- Analyst-configured defaults for fixed alert priority templates.
+CREATE TABLE IF NOT EXISTS alert_policy_settings (
+    policy_id TEXT PRIMARY KEY,
+    enabled BOOLEAN NOT NULL,
+    priority TEXT NOT NULL CHECK (priority IN ('low', 'medium', 'high'))
+);
+
+-- Saved rule settings are applied when the next live Flink job is submitted.
+CREATE TABLE IF NOT EXISTS stream_alert_settings (
+    id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
+    settings JSONB NOT NULL
+);

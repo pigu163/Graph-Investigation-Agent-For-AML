@@ -22,7 +22,7 @@ def transaction_values(event: dict) -> dict:
     event = {key: value for key, value in event.items() if key != "is_laundering"}
     values = dict(event)
     for name in (
-        "transaction_id", "source_bank", "source_account", "destination_bank",
+        "source_bank", "source_account", "destination_bank",
         "destination_account", "receiving_currency", "payment_currency",
         "payment_format", "source_dataset", "source_file",
     ):

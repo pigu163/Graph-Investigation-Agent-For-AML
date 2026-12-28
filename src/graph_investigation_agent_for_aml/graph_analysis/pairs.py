@@ -6,7 +6,6 @@ from .common import (
     _bounded_int,
     _compatibility,
     _graph_result,
-    _require_both_directions,
     _time,
     _to_graph,
 )
@@ -16,7 +15,6 @@ def _pair_results(graph_data, kind, max_delay_seconds, max_results, max_states):
     _bounded_int("max_delay_seconds", max_delay_seconds, 0, 31 * 24 * 3600)
     _bounded_int("max_results", max_results, 1, MAX_RESULTS)
     _bounded_int("max_states", max_states, 1, MAX_STATES)
-    _require_both_directions(graph_data)
     graph, target = _to_graph(graph_data)
     incoming = [dict(row) for source, _, _, row in graph.in_edges(target, keys=True, data=True)
                 if source != target]

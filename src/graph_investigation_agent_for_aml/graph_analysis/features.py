@@ -7,14 +7,12 @@ from .common import (
     _bounded_int,
     _graph_result,
     _node,
-    _require_both_directions,
     _to_graph,
 )
 
 
 def compute_graph_features(graph_data):
     """Return target degrees, transaction counts and per-currency totals."""
-    _require_both_directions(graph_data)
     graph, target = _to_graph(graph_data)
     currencies = {}
     for direction, edges in (("in", graph.in_edges(target, keys=True, data=True)),
@@ -41,9 +39,7 @@ def compute_graph_features(graph_data):
 
 def _fan(graph_data, direction, min_counterparties):
     _bounded_int("min_counterparties", min_counterparties, 1, MAX_NODES)
-    if graph_data["query"]["direction"] not in ("all", direction):
-        raise ValueError(f"graph must include {direction} direction")
-    graph, target = _to_graph(graph_data)
+    graph, target = _to_graph(graph_data, direction=direction)
     neighbors = set(graph.predecessors(target) if direction == "in" else graph.successors(target)) - {target}
     edges = graph.in_edges(target, keys=True, data=True) if direction == "in" else graph.out_edges(target, keys=True, data=True)
     transactions = [dict(row) for source, destination, _, row in edges if source != destination]

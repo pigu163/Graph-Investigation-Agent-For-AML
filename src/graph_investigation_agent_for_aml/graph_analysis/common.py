@@ -34,8 +34,10 @@ def _graph_result(tool, graph_data, result, *, search_truncated=False, **query):
                      ])
 
 
-def _to_graph(graph_data):
+def _to_graph(graph_data, *, direction="all"):
     """Recreate the directed multigraph from the bounded serialized result."""
+    if graph_data["query"]["direction"] not in ("all", direction):
+        raise ValueError(f"required direction {direction}, got {graph_data['query']['direction']}")
     graph = nx.MultiDiGraph()
     for node in graph_data["result"]["nodes"]:
         graph.add_node((node["bank_id"], node["account_id"]))
@@ -61,8 +63,3 @@ def _compatibility(incoming, outgoing):
             "outgoing_not_greater_than_incoming": (
                 Decimal(outgoing["amount_paid"]) <= Decimal(incoming["amount_received"])
                 if compatible else None)}
-
-
-def _require_both_directions(graph_data):
-    if graph_data["query"]["direction"] != "all":
-        raise ValueError("graph must include both incoming and outgoing directions")

@@ -7,8 +7,8 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
   const { path } = await context.params;
   const endpoint = path.join("/");
   const allowed = request.method === "GET"
-    ? ["status", "alerts", "alerts/stream", "monitoring", "models", "transactions", "investigations", "investigation-queue"].includes(endpoint) || /^investigations\/[\da-f-]{36}(?:\/graph)?$/i.test(endpoint)
-    : request.method === "POST" && (["investigations", "investigations/on-demand", "investigation-queue", "investigation-queue/retry"].includes(endpoint) || /^investigations\/[\da-f-]{36}\/disposition$/i.test(endpoint));
+    ? ["status", "alerts", "alerts/stream", "monitoring", "models", "transactions", "investigations", "investigation-queue", "alert-policies", "stream-alert-settings"].includes(endpoint) || /^investigations\/[\da-f-]{36}(?:\/graph)?$/i.test(endpoint)
+    : request.method === "POST" && (["investigations", "investigations/on-demand", "investigation-queue", "investigation-queue/retry", "stream-alert-settings"].includes(endpoint) || /^investigations\/[\da-f-]{36}\/disposition$/i.test(endpoint) || /^alert-policies\/[a-z_]+$/.test(endpoint));
   if (!allowed) return new Response("Not found", { status: 404 });
   const base = (process.env.AML_API_INTERNAL_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
   const headers = new Headers();

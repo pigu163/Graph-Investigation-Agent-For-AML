@@ -1,6 +1,7 @@
 """Local graph exploration fields."""
 
-from typing import TypedDict
+from operator import add
+from typing import Annotated, TypedDict
 
 
 class ExplorationState(TypedDict, total=False):
@@ -22,4 +23,4 @@ class ExplorationState(TypedDict, total=False):
     frontier: list[str]
     visited: list[str]
     call_fingerprints: list[str]
-    events: list[dict]
+    events: Annotated[list[dict], add]

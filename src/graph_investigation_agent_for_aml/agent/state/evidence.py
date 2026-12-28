@@ -1,6 +1,7 @@
 """Validated observations collected from analytical tools."""
 
-from typing import TypedDict
+from operator import add
+from typing import Annotated, TypedDict
 
 
 class EvidenceState(TypedDict, total=False):
@@ -19,7 +20,7 @@ class EvidenceState(TypedDict, total=False):
         >>> state: EvidenceState = {"evidence": []}
     """
 
-    evidence: list[dict]
+    evidence: Annotated[list[dict], add]
     verified_ids: list[str]
     counter_ids: list[str]
     pending_claims: list[dict]

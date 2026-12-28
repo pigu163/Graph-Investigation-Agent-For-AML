@@ -14,13 +14,17 @@ type Transaction = {
   destination_bank: string; destination_account: string; event_time: string;
   amount_paid: string; payment_currency: string; amount_received: string; receiving_currency: string;
 };
+type Signal = { alert_id: string; alert_type: string; observed: string; threshold: string; rule_version: string; transaction_id: string };
 type Alert = {
+  group_id: string; priority: "high" | "medium" | "low"; strategies: string[]; signals: Signal[]; party: "sender" | "recipient";
   alert_id: string; alert_type: string; rule_version: string; source_dataset: string;
   bank_id: string; account_id: string; currency: string; observed: string; threshold: string;
   event_time: string; detected_at: string; window_start?: string; window_end?: string;
   transaction_available: boolean; transaction: Transaction;
   score: { score: number; model_version: string; feature_cutoff: string; scored_at: string; limitation: string } | null;
 };
+type StreamSettings = { window_minutes: number; fan_in: number; fan_out: number; count: number; window_amount: string; net_inflow: string; turnover_min: string; turnover_percent: string; currency: string; large_amount: string; large_currency: string };
+type Policy = { label: string; enabled: boolean; priority: "low" | "medium" | "high" };
 type Report = {
   case: { case_id: string; bank: string; account: string; start: string; end: string; selected_party?: string };
   stop_reason: string; summary: string; limitations: string[]; next_steps: string[];
@@ -35,6 +39,10 @@ const label = (type: string) => ({ fan_in: "Fan-in threshold", fan_out: "Fan-out
 
 export function LiveAlerts() {
   const [alerts, setAlerts] = useState<Alert[]>([]);
+  const [streamSettings, setStreamSettings] = useState<StreamSettings>();
+  const [streamStatus, setStreamStatus] = useState("");
+  const [policies, setPolicies] = useState<Record<string, Policy>>({});
+  const [policyStatus, setPolicyStatus] = useState("");
   const [selectedId, setSelectedId] = useState<string>();
   const [connection, setConnection] = useState("Connecting to alert stream…");
   const [flink, setFlink] = useState("unknown");
@@ -53,8 +61,8 @@ export function LiveAlerts() {
   const [transactionId, setTransactionId] = useState<string | null>(null);
   const selectTransaction = useCallback((id: string) => setTransactionId(id), []);
   const [request, setRequest] = useState({dataset: "", bank: "", account: "", start: "", end: "", question: ""});
-  const rankedAlerts = [...alerts].sort((a, b) => (b.score?.score ?? -1) - (a.score?.score ?? -1));
-  const selected = alerts.find((a) => a.alert_id === selectedId) || alerts[0];
+  const rankedAlerts = alerts;
+  const selected = alerts.find((a) => a.group_id === selectedId) || alerts[0];
 
   useEffect(() => {
     const stream = new EventSource("/api/backend/alerts/stream");
@@ -78,6 +86,16 @@ export function LiveAlerts() {
         if (response.ok) setQueued((await response.json()).items);
       } catch { /* The service status above shows connectivity failures. */ }
     }
+    void fetch("/api/backend/stream-alert-settings").then(async (response) => {
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      setStreamSettings(data.settings);
+      setStreamStatus(data.saved ? "Saved settings apply to the next submitted Flink job." : "Defaults shown; the current job may use environment settings.");
+    }).catch(() => setStreamStatus("Alert settings unavailable"));
+    void fetch("/api/backend/alert-policies").then(async (response) => {
+      if (!response.ok) throw new Error();
+      setPolicies(await response.json());
+    }).catch(() => setPolicyStatus("Priority settings unavailable"));
     void checkStatus();
     void fetch("/api/backend/investigations").then(async (response) => {
       if (!response.ok) throw new Error();
@@ -98,9 +116,32 @@ export function LiveAlerts() {
     setCaseStatus("");
   }
 
+  async function saveStreamSettings(event: React.FormEvent) {
+    event.preventDefault();
+    try {
+      const response = await fetch("/api/backend/stream-alert-settings", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(streamSettings)});
+      if (!response.ok) throw new Error("Could not save alert settings; check the values.");
+      const data = await response.json(); setStreamSettings(data.settings);
+      setStreamStatus("Saved for the next submitted Flink job. The running job has not changed.");
+    } catch (error) { setStreamStatus(error instanceof Error ? error.message : "Alert settings unavailable"); }
+  }
+
+  async function savePolicy(id: string, policy: Policy) {
+    setPolicyStatus("");
+    try {
+      const response = await fetch(`/api/backend/alert-policies/${id}`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: policy.enabled, priority: policy.priority }),
+      });
+      if (!response.ok) throw new Error("Could not save priority settings");
+      setPolicies(await response.json());
+      setPolicyStatus("Priority settings saved");
+    } catch (error) { setPolicyStatus(error instanceof Error ? error.message : "Settings unavailable"); }
+  }
+
   async function investigate(party: "sender" | "recipient") {
     if (!selected) return;
-    setSelectedId(selected.alert_id); setRunning(true); setError("");
+    setSelectedId(selected.group_id); setRunning(true); setError("");
     resetCase();
     try {
       const response = await fetch("/api/backend/investigations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ alert_id: selected.alert_id, party }) });
@@ -121,7 +162,7 @@ export function LiveAlerts() {
       const response = await fetch("/api/backend/investigation-queue", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ alert_id: selected.alert_id, party, priority: 0 }),
+        body: JSON.stringify({ alert_id: selected.alert_id, group_id: selected.group_id, party, priority: { high: 10, medium: 5, low: 0 }[selected.priority] }),
       });
       const item = await response.json();
       if (!response.ok) throw new Error(item.detail || "Queue unavailable");
@@ -201,19 +242,39 @@ export function LiveAlerts() {
   return <div className="space-y-6">
     <header className="pt-3 md:pt-6"><p className="mb-3 text-xs tracking-[.2em] text-primary uppercase">Monitoring / live rules</p><h1 className="text-3xl font-semibold tracking-tight md:text-4xl">Transaction alerts</h1><p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground">Rule crossings from the Flink transaction stream. Select an alert to inspect the triggering transaction and investigate either account.</p></header>
     <MonitoringSummary />
-    <GlassPanel className="flex flex-wrap items-center gap-x-6 gap-y-2 px-5 py-4 text-sm" aria-live="polite"><span className="flex items-center gap-2"><Activity className="size-4 text-primary" aria-hidden="true" />{connection}</span><span className="text-muted-foreground">Flink job: {flink === "running" ? "running" : flink === "not_running" ? "not running" : flink === "unavailable" ? "unavailable" : "checking"}</span><span className="text-xs text-muted-foreground">Latest 100 alerts · thresholds are configurable demo rules</span></GlassPanel>
+    <GlassPanel className="flex flex-wrap items-center gap-x-6 gap-y-2 px-5 py-4 text-sm" aria-live="polite"><span className="flex items-center gap-2"><Activity className="size-4 text-primary" aria-hidden="true" />{connection}</span><span className="text-muted-foreground">Flink job: {flink === "running" ? "running" : flink === "not_running" ? "not running" : flink === "unavailable" ? "unavailable" : "checking"}</span><span className="text-xs text-muted-foreground">Up to 100 account windows · experimental rule priorities</span></GlassPanel>
     {flink !== "running" && <p className="text-sm text-muted-foreground">Live monitoring is not confirmed. Previously saved alerts may still be shown.</p>}
     <div className="grid gap-5 xl:grid-cols-[minmax(0,1.1fr)_minmax(360px,0.9fr)]">
-      <section className="content-panel min-w-0 p-5" aria-labelledby="alerts-heading"><div className="mb-5 flex items-center justify-between"><div><p className="text-xs tracking-[.16em] text-muted-foreground uppercase">Rule crossings</p><h2 id="alerts-heading" className="mt-1 text-lg font-medium">Recent alerts</h2></div><ShieldAlert className="size-5 text-primary" aria-hidden="true" /></div>
+      <section className="content-panel min-w-0 p-5" aria-labelledby="alerts-heading"><div className="mb-5 flex items-center justify-between"><div><p className="text-xs tracking-[.16em] text-muted-foreground uppercase">Rule crossings</p><h2 id="alerts-heading" className="mt-1 text-lg font-medium">Prioritized account windows</h2></div><ShieldAlert className="size-5 text-primary" aria-hidden="true" /></div>
         {alerts.length === 0 ? <p className="rounded-xl border border-white/10 bg-black/10 p-5 text-sm text-muted-foreground">{connection === "Connected" ? "No alerts in the current result." : "No alert data available while the connection is unavailable."}</p> :
-        <ul className="space-y-2">{rankedAlerts.map((a) => <li key={a.alert_id}><button type="button" disabled={running} onClick={() => { setSelectedId(a.alert_id); setReport(undefined); setError(""); setCaseId(undefined); setGraph(undefined); setGraphError(""); setTransactionId(null); }} aria-pressed={selected?.alert_id === a.alert_id} className={`w-full rounded-2xl border p-4 text-left transition-colors disabled:cursor-wait ${selected?.alert_id === a.alert_id ? "border-primary/50 bg-primary/10" : "border-white/10 bg-black/10 hover:bg-white/5"}`}><span className="flex flex-wrap items-center justify-between gap-2"><span className="text-sm font-medium">{label(a.alert_type)}</span><span className="text-xs text-muted-foreground">{a.event_time} · source time</span></span><span className="mt-2 block text-sm">{a.bank_id} / {a.account_id} <span className="text-muted-foreground">· {a.source_dataset}</span></span><span className="mt-2 block text-xs text-muted-foreground">Observed {a.observed} {a.alert_type === "large_transaction" ? a.currency : "counterparties"} · threshold {a.threshold} · {a.rule_version}</span><span className="mt-2 block text-xs text-muted-foreground">{a.score ? `Ranking score ${a.score.score.toFixed(3)} · ${a.score.model_version} · feature cutoff ${a.score.feature_cutoff} · ${a.score.limitation}` : "Ranking score unavailable"}</span></button></li>)}</ul>}
+        <ul className="max-h-[42rem] space-y-2 overflow-y-auto pr-1">{rankedAlerts.map((a) => <li key={a.group_id}><button type="button" disabled={running} onClick={() => { setSelectedId(a.group_id); setReport(undefined); setError(""); setCaseId(undefined); setGraph(undefined); setGraphError(""); setTransactionId(null); }} aria-pressed={selected?.group_id === a.group_id} className={`w-full rounded-2xl border p-4 text-left transition-colors disabled:cursor-wait ${selected?.group_id === a.group_id ? "border-primary/50 bg-primary/10" : "border-white/10 bg-black/10 hover:bg-white/5"}`}><span className="flex flex-wrap items-center justify-between gap-2"><span className={`text-sm font-medium ${a.priority === "high" ? "text-red-300" : a.priority === "medium" ? "text-amber-300" : "text-slate-300"}`}>⚠ {a.priority.toUpperCase()} · {a.strategies.at(-1) || label(a.alert_type)}</span><span className="text-xs text-muted-foreground">{a.event_time} · source time</span></span><span className="mt-2 block text-sm">{a.bank_id} / {a.account_id} <span className="text-muted-foreground">· {a.source_dataset}</span></span><span className="mt-2 block text-xs text-muted-foreground">{a.signals.length} rule signals · {a.currency} · {a.window_start} to {a.window_end}</span></button></li>)}</ul>}
       </section>
-      <section className="content-panel min-w-0 p-5" aria-labelledby="details-heading"><p className="text-xs tracking-[.16em] text-muted-foreground uppercase">Evidence</p><h2 id="details-heading" className="mt-1 text-lg font-medium">Triggering transaction</h2>
-        {!selected ? <p className="mt-5 text-sm text-muted-foreground">Select an alert to see the transaction and investigation options.</p> : <div className="mt-5 space-y-5"><div className="rounded-2xl border border-white/10 bg-black/15 p-4 text-sm"><p className="break-all font-medium">{selected.transaction.transaction_id}</p><p className="mt-2 text-muted-foreground">{selected.transaction.event_time} · source local time, timezone unknown</p><div className="mt-4 grid gap-3 sm:grid-cols-2"><div><p className="text-xs text-muted-foreground">Sender</p><p className="mt-1 break-all">{selected.transaction.source_bank} / {selected.transaction.source_account}</p></div><div><p className="text-xs text-muted-foreground">Recipient</p><p className="mt-1 break-all">{selected.transaction.destination_bank} / {selected.transaction.destination_account}</p></div></div><p className="mt-4 tabular-nums">Paid {selected.transaction.amount_paid} {selected.transaction.payment_currency} <ArrowRight className="inline size-4" aria-hidden="true" /> received {selected.transaction.amount_received} {selected.transaction.receiving_currency}</p>{selected.window_start && <p className="mt-3 text-xs text-muted-foreground">Event-time window: {selected.window_start} to {selected.window_end}</p>}</div>
-          <div><p className="text-sm font-medium">Start a manual investigation</p><p className="mt-1 text-xs leading-5 text-muted-foreground">Uses the selected account and the 24 hours ending at this transaction. Up to 3 model requests; the report may be partial. No model call happens until you choose an account.</p><div className="mt-3 flex flex-wrap gap-2"><Button size="sm" disabled={running || !selected.transaction_available} onClick={() => void investigate("sender")}>Investigate sender</Button><Button size="sm" variant="outline" disabled={running || !selected.transaction_available} onClick={() => void investigate("recipient")}>Investigate recipient</Button><Button size="sm" variant="outline" onClick={() => void enqueue("sender")}>Queue sender</Button><Button size="sm" variant="outline" onClick={() => void enqueue("recipient")}>Queue recipient</Button></div>{queueStatus && <p className="mt-2 text-sm" role="status">{queueStatus}</p>}{!selected.transaction_available && <p className="mt-2 text-xs text-muted-foreground">Waiting for the trigger transaction to be archived.</p>}{running && <p className="mt-3 text-sm text-primary" role="status">Investigation running; waiting for the Agent report…</p>}{error && <p className="mt-3 text-sm text-destructive" role="alert">{error}</p>}</div>
+      <section className="content-panel min-w-0 p-5" aria-labelledby="details-heading"><p className="text-xs tracking-[.16em] text-muted-foreground uppercase">Evidence</p><h2 id="details-heading" className="mt-1 text-lg font-medium">Priority and evidence</h2>
+        {!selected ? <p className="mt-5 text-sm text-muted-foreground">Select an alert to see the transaction and investigation options.</p> : <div className="mt-5 space-y-5"><div className="rounded-2xl border border-white/10 bg-black/15 p-4 text-sm"><p className="font-medium">{selected.priority.toUpperCase()} priority · {selected.strategies.at(-1) || "Single rule signal"}</p><p className="mt-2 text-xs text-muted-foreground">Experimental investigation priority, not proof of wrongdoing. Same-window activity does not establish transaction order or common funds.</p><ul className="mt-3 space-y-1 text-xs">{selected.signals.map((signal) => <li key={signal.alert_id}>{label(signal.alert_type)} · observed {signal.observed} · threshold {signal.threshold} · {signal.rule_version} · transaction {signal.transaction_id}</li>)}</ul></div><div className="rounded-2xl border border-white/10 bg-black/15 p-4 text-sm"><p className="text-xs text-muted-foreground">Investigation anchor transaction</p><p className="break-all font-medium">{selected.transaction.transaction_id}</p><p className="mt-2 text-muted-foreground">{selected.transaction.event_time} · source local time, timezone unknown</p><div className="mt-4 grid gap-3 sm:grid-cols-2"><div><p className="text-xs text-muted-foreground">Sender</p><p className="mt-1 break-all">{selected.transaction.source_bank} / {selected.transaction.source_account}</p></div><div><p className="text-xs text-muted-foreground">Recipient</p><p className="mt-1 break-all">{selected.transaction.destination_bank} / {selected.transaction.destination_account}</p></div></div><p className="mt-4 tabular-nums">Paid {selected.transaction.amount_paid} {selected.transaction.payment_currency} <ArrowRight className="inline size-4" aria-hidden="true" /> received {selected.transaction.amount_received} {selected.transaction.receiving_currency}</p>{selected.window_start && <p className="mt-3 text-xs text-muted-foreground">Event-time window: {selected.window_start} to {selected.window_end}</p>}</div>
+          <div><p className="text-sm font-medium">Choose how to review</p><p className="mt-1 text-xs leading-5 text-muted-foreground">Review the signals and transaction above yourself, or start an Agent investigation for the flagged account. The Agent uses the 24 hours ending at the anchor transaction and may return a partial report.</p><div className="mt-3 flex flex-wrap gap-2"><Button size="sm" disabled={running || !selected.transaction_available} onClick={() => void investigate(selected.party)}>Agent review</Button><Button size="sm" variant="outline" onClick={() => void enqueue(selected.party)}>Queue Agent review</Button></div>{queueStatus && <p className="mt-2 text-sm" role="status">{queueStatus}</p>}{!selected.transaction_available && <p className="mt-2 text-xs text-muted-foreground">Waiting for the trigger transaction to be archived.</p>}{running && <p className="mt-3 text-sm text-primary" role="status">Investigation running; waiting for the Agent report…</p>}{error && <p className="mt-3 text-sm text-destructive" role="alert">{error}</p>}</div>
         </div>}
       </section>
     </div>
+    <section className="content-panel p-5" aria-labelledby="stream-settings-heading">
+      <h2 id="stream-settings-heading" className="text-lg font-medium">Alert thresholds and window</h2>
+      <p className="mt-2 text-sm text-muted-foreground">Settings take effect only when a new Flink job is submitted. Existing alerts remain unchanged. Hourly account statistics keep their separate one-hour window.</p>
+      {streamSettings && <form onSubmit={(event) => void saveStreamSettings(event)} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {([ ["window_minutes", "Alert window (minutes)", 1], ["fan_in", "Distinct senders", 1], ["fan_out", "Distinct receivers", 1], ["count", "Transaction count (0 disables)", 0], ["window_amount", "Window amount (0 disables)", 0], ["net_inflow", "Net inflow (0 disables)", 0], ["turnover_min", "Turnover minimum (0 disables)", 0], ["turnover_percent", "Turnover max net percent", 0], ["large_amount", "Large transaction threshold", 0] ] as const).map(([field, title, min]) => <label key={field} className="text-sm">{title}<input required type="number" min={min} step={field === "window_minutes" || field === "fan_in" || field === "fan_out" || field === "count" ? "1" : "any"} max={field === "window_minutes" ? 1440 : field === "turnover_percent" ? 100 : undefined} value={streamSettings[field]} onChange={(event) => setStreamSettings({...streamSettings, [field]: event.target.value})} className="mt-1 block w-full rounded bg-slate-800 p-2" /></label>)}
+        {([ ["currency", "Window amount currency"], ["large_currency", "Large transaction currency"] ] as const).map(([field, title]) => <label key={field} className="text-sm">{title}<input required value={streamSettings[field]} onChange={(event) => setStreamSettings({...streamSettings, [field]: event.target.value})} className="mt-1 block w-full rounded bg-slate-800 p-2" /></label>)}
+        <div><Button type="submit" size="sm">Save for next job</Button></div>
+      </form>}
+      {streamStatus && <p className="mt-3 text-sm" role="status">{streamStatus}</p>}
+    </section>
+    <section className="content-panel p-5" aria-labelledby="policy-heading">
+      <h2 id="policy-heading" className="text-lg font-medium">Priority templates</h2>
+      <p className="mt-2 text-sm text-muted-foreground">Experimental priorities for review, not proof of crime. Amount and count thresholds are configured in the Flink job before submission.</p>
+      <div className="mt-4 space-y-3">{Object.entries(policies).map(([id, policy]) => <div key={id} className="flex flex-wrap items-center gap-3 text-sm">
+        <label className="flex min-w-64 items-center gap-2"><input type="checkbox" checked={policy.enabled} onChange={(event) => void savePolicy(id, {...policy, enabled: event.target.checked})} />{policy.label}</label>
+        <label>Priority <select aria-label={`${policy.label} priority`} value={policy.priority} className="ml-2 rounded bg-slate-800 p-2" onChange={(event) => void savePolicy(id, {...policy, priority: event.target.value as Policy["priority"]})}>
+          <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+        </select></label>
+      </div>)}</div>{policyStatus && <p role="status" className="mt-3 text-sm">{policyStatus}</p>}
+    </section>
     <section className="content-panel p-5">
       <h2 className="text-lg font-medium">Investigate an account</h2>
       <form className="mt-4 grid gap-3 sm:grid-cols-2" onSubmit={(event) => void investigateOnDemand(event)}>

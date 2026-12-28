@@ -59,10 +59,16 @@ def _json_value(value):
     return value
 
 
-def _params(dataset, bank, account, start, end, direction="all", currency=None, as_of=None):
-    for name, value in (("dataset", dataset), ("bank", bank), ("account", account)):
+def _validate_text(**fields):
+    for name, value in fields.items():
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"{name} must be a nonempty string")
+
+
+def _params(dataset, bank, account, start, end, direction="all", currency=None, as_of=None):
+    _validate_text(dataset=dataset, bank=bank, account=account)
+    if currency is not None:
+        _validate_text(currency=currency)
     if not isinstance(start, datetime) or not isinstance(end, datetime):
         raise TypeError("start and end must be datetime values")
     if start.utcoffset() is not None or end.utcoffset() is not None:
@@ -71,8 +77,6 @@ def _params(dataset, bank, account, start, end, direction="all", currency=None, 
         raise ValueError("start must be earlier than end")
     if direction not in ("in", "out", "all"):
         raise ValueError("direction must be in, out, or all")
-    if currency is not None and (not isinstance(currency, str) or not currency.strip()):
-        raise ValueError("currency must be a nonempty string or None")
     if as_of is not None and (not isinstance(as_of, datetime) or as_of.utcoffset() is None):
         raise ValueError("as_of must be a timezone-aware datetime or None")
     return {"dataset": dataset, "bank": bank, "account": account, "start": start,
