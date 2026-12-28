@@ -48,7 +48,7 @@ def build_plan_node(decide: Callable, deadline: float, max_tools: int):
                 raise ValueError("Model returned an invalid action")
         except ModelBudgetExceeded:
             return {"next_action": "finish", "stop_reason": "model_budget_exhausted"}
-        except (OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError) as exc:
+        except (OSError, ValueError) as exc:
             # Preserve evidence collected before a provider or validation failure.
             return {"next_action": "finish", "stop_reason": f"model_error: {type(exc).__name__}"}
         if time.monotonic() >= deadline:
