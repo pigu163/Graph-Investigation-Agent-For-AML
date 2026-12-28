@@ -4,6 +4,7 @@ import time
 from unittest.mock import MagicMock
 
 import pytest
+from psycopg.errors import QueryCanceled
 
 from graph_investigation_agent_for_aml.agent.agents.investigator import merge_hypotheses
 from graph_investigation_agent_for_aml.agent.agents.scripted import scripted_decision
@@ -54,6 +55,37 @@ def test_planner_reports_model_failures_after_baseline(failure):
     result = node({"case": {}, "events": [{"action": "get_account_profile"},
                                              {"action": "get_transactions"}], "evidence": []})
     assert result == {"next_action": "finish", "stop_reason": f"model_error: {type(failure).__name__}"}
+
+
+def test_tool_timeout_records_failed_event_after_rollback(monkeypatch):
+    """Keep the graph alive when a bounded analytical query times out."""
+    class Transaction:
+        rolled_back = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, _exc, _traceback):
+            self.rolled_back = exc_type is not None
+            return False
+
+    class Connection:
+        def __init__(self):
+            self.transaction_context = Transaction()
+
+        def transaction(self):
+            return self.transaction_context
+
+        def execute(self, _statement):
+            return None
+
+    connection = Connection()
+    monkeypatch.setattr(execution, "execute", lambda *_args: (_ for _ in ()).throw(QueryCanceled("timeout")))
+    node = execution.build_tool_node(connection, time.monotonic() + 5)
+    result = node({"case": {}, "next_action": "get_transactions", "events": [], "evidence": []})
+    assert result["events"][0]["status"] == "failed"
+    assert result["events"][0]["error"] == "statement_timeout"
+    assert connection.transaction_context.rolled_back
 
 
 @pytest.fixture

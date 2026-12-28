@@ -3,6 +3,8 @@
 import time
 from datetime import UTC, datetime
 
+from psycopg.errors import QueryCanceled
+
 from ..report import build_report
 from ..tools import execute
 
@@ -25,10 +27,15 @@ def build_tool_node(connection, deadline: float):
         event = {"action": action, "purpose": state.get("purpose", ""),
                  "time": datetime.now(UTC).isoformat()}
         graph_data = state.get("graph_data")
-        with connection.transaction():
-            remaining_ms = max(1, min(15000, int((deadline - time.monotonic()) * 1000)))
-            connection.execute(f"SET LOCAL statement_timeout = '{remaining_ms}ms'")
-            result = execute(connection, state["case"], action, graph_data)
+        try:
+            with connection.transaction():
+                remaining_ms = max(1, min(15000, int((deadline - time.monotonic()) * 1000)))
+                connection.execute(f"SET LOCAL statement_timeout = '{remaining_ms}ms'")
+                result = execute(connection, state["case"], action, graph_data)
+        except QueryCanceled:
+            # The transaction has rolled back; keep prior evidence and let the report explain the timeout.
+            event.update(status="failed", error="statement_timeout")
+            return {"events": [event]}
         event["status"] = "completed"
         update = {"events": [event], "evidence": [result]}
         if action == "expand_transaction_graph":
