@@ -24,12 +24,21 @@ Default rules are illustrative: ten distinct senders, ten distinct receivers, or
 ```text
 AML_FAN_IN_THRESHOLD=10
 AML_FAN_OUT_THRESHOLD=10
+AML_ALERT_WINDOW_MINUTES=60
 AML_LARGE_AMOUNT_THRESHOLD=100000
 AML_LARGE_AMOUNT_CURRENCY=US Dollar
 AML_ALERT_RULE_VERSION=demo-v1
+AML_COUNT_THRESHOLD=0
+AML_WINDOW_AMOUNT_THRESHOLD=0
+AML_NET_INFLOW_THRESHOLD=0
+AML_WINDOW_AMOUNT_CURRENCY=US Dollar
+AML_TURNOVER_MIN_AMOUNT=0
+AML_TURNOVER_MAX_NET_PERCENT=10
 ```
 
-Fan alerts fire at threshold crossing; their count is not continuously updated and the displayed transaction is the crossing event. The API streams the latest 100 persisted alerts, polling roughly once per second per client. Resubmitting a fresh job reads retained Kafka history and may regenerate historical alerts.
+A zero threshold disables the new count, window amount or net-inflow rule. Set positive thresholds appropriate for the dataset before use. The amount and net-inflow rules apply only to the configured currency. Incoming and outgoing count and amount rules fire separately. Gather-scatter candidate fires when both fan thresholds are reached in the same account, currency and alert window. It does not establish that incoming transfers preceded outgoing transfers. Each rule fires at most once per account, currency and alert window, and its observed value is captured at crossing. High turnover is disabled when its minimum is zero. When enabled, both incoming and outgoing amounts must reach the configured minimum and absolute net inflow must be at most the configured percentage of incoming amount. Net inflow can decrease later in the window. Self-transfers count in the amounts and counts, while distinct counterparties exclude them.
+
+Fan alerts fire at threshold crossing; their count is not continuously updated and the displayed transaction is the crossing event. The API streams up to 100 prioritized account-window groups, polling roughly once per second per client. Resubmitting a fresh job reads retained Kafka history and may regenerate historical alerts.
 
 Both replay modes preserve the event timestamps sent to Flink.
 
@@ -48,11 +57,14 @@ Flink computes a separate set of **hourly event-time aggregates** by dataset, ac
 | --- | --- |
 | Incoming / outgoing count and amount | Count incoming / outgoing movements and sum their received / paid amounts in the corresponding currency. Self-transfers contribute in both directions. |
 | Net inflow | Incoming amount minus outgoing amount for the same account, currency and window. |
+| Average / minimum / maximum amount | Calculated separately for incoming and outgoing transactions. The average uses eight decimal places. When a direction has no transactions, all three values are NULL. |
 | Fan-in / fan-out | Count distinct external senders / receivers in the window, excluding self-transfers. |
+
+Apply `flink/schema.sql` before submitting the updated job. New feature rows use version `hourly-v2`; existing `hourly-v1` rows remain unchanged and do not contain the new statistics.
 
 ## Event time and recovery
 
-Live windows are one hour, with a one-minute watermark and five minutes of allowed lateness. Eligible late events update results; later movements are recorded in `late_transaction_movements` and do not automatically rebuild windows. A short replay may not advance the watermark enough to close a window. Raw Writer keeps the first transaction per ID, and both processing paths record conflicting duplicates. Flink's first-seen state grows with unique IDs; window state also grows with distinct counterparties.
+Account feature windows are one hour; alert windows default to one hour and can be configured. The live job uses a one-minute watermark and five minutes of allowed lateness. Eligible late events update results; later movements are recorded in `late_transaction_movements` and do not automatically rebuild windows. A short replay may not advance the watermark enough to close a window. Raw Writer keeps the first transaction per ID, and both processing paths record conflicting duplicates. Flink's first-seen state grows with unique IDs; window state also grows with distinct counterparties.
 
 Checkpoints are stored in `volume/flink/`. The local cluster has no JobManager high availability: after a full cluster restart, submit a fresh job. Complete retained Kafka history is required to reconstruct state. Idempotent writes do not establish end-to-end exactly-once delivery.
 
@@ -74,3 +86,9 @@ docker compose stop
 ```
 
 Stopping preserves containers and data under `volume/`. To delete this project's transaction data, alerts, features, scores, investigation cases and queue entries, Kafka progress and Flink state, stop producers first and run `python scripts/reset_streaming.py --yes`; add `--stop` to leave services stopped. This reset is destructive. It preserves the source CSVs and database schema. Submit a new Flink job explicitly when resuming.
+
+## Alert priorities
+
+The alert page groups saved rule crossings by dataset, bank, account, currency, event-time window and saved settings revision. Fixed templates classify concentration, distribution, concentration with distribution, and high-turnover concentration with distribution. The highest enabled matching template determines the displayed priority; single signals default to low. These are experimental investigation priorities, not confirmed crime. The same-hour combination does not establish transaction order or common funds.
+
+The page lets an analyst enable templates and change their priority. These changes reclassify displayed groups using the saved rule alerts. The threshold and alert-window form saves settings for the next submitted live Flink job and does not restart a running job. When no settings have been saved, the job uses its environment variables. Saved settings take precedence after submission. Run `flink/schema.sql` when upgrading an existing database. The alert window may differ from the separate one-hour account feature window. The latest matching event anchors a manual Agent investigation, while the evidence list retains all grouped signals. Queue priority follows the selected group's current priority.

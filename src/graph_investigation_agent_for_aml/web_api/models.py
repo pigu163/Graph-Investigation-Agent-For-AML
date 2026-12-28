@@ -18,4 +18,5 @@ class Disposition(BaseModel):
 
 
 class QueueInvestigation(StartInvestigation):
+    group_id: str | None = Field(default=None, max_length=1024)
     priority: int = Field(default=0, ge=0, le=10)

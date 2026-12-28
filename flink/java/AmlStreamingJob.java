@@ -1,11 +1,13 @@
 package aml;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -140,6 +142,7 @@ public final class AmlStreamingJob {
         public String dataset, bank, account, currency;
         public long start, end, inCount, outCount, fanIn, fanOut;
         public BigDecimal inAmount = BigDecimal.ZERO, outAmount = BigDecimal.ZERO;
+        public BigDecimal inMin, inMax, outMin, outMax;
         public Feature() {}
     }
 
@@ -154,15 +157,30 @@ public final class AmlStreamingJob {
         @Override public Accumulator add(Movement m, Accumulator a) {
             Feature f = a.feature;
             f.dataset = m.dataset; f.bank = m.bank; f.account = m.account; f.currency = m.currency;
-            if (m.direction.equals("in")) { f.inCount++; f.inAmount = f.inAmount.add(m.amount); if (m.counterparty != null) a.senders.add(m.counterparty); }
-            else { f.outCount++; f.outAmount = f.outAmount.add(m.amount); if (m.counterparty != null) a.receivers.add(m.counterparty); }
+            if (m.direction.equals("in")) {
+                f.inCount++; f.inAmount = f.inAmount.add(m.amount);
+                f.inMin = f.inMin == null ? m.amount : f.inMin.min(m.amount);
+                f.inMax = f.inMax == null ? m.amount : f.inMax.max(m.amount);
+                if (m.counterparty != null) a.senders.add(m.counterparty);
+            } else {
+                f.outCount++; f.outAmount = f.outAmount.add(m.amount);
+                f.outMin = f.outMin == null ? m.amount : f.outMin.min(m.amount);
+                f.outMax = f.outMax == null ? m.amount : f.outMax.max(m.amount);
+                if (m.counterparty != null) a.receivers.add(m.counterparty);
+            }
             return a;
         }
         @Override public Accumulator getResult(Accumulator a) { return a; }
+        private static BigDecimal min(BigDecimal a, BigDecimal b) { return a == null ? b : b == null ? a : a.min(b); }
+        private static BigDecimal max(BigDecimal a, BigDecimal b) { return a == null ? b : b == null ? a : a.max(b); }
         @Override public Accumulator merge(Accumulator a, Accumulator b) {
             a.feature.inCount += b.feature.inCount; a.feature.outCount += b.feature.outCount;
             a.feature.inAmount = a.feature.inAmount.add(b.feature.inAmount);
             a.feature.outAmount = a.feature.outAmount.add(b.feature.outAmount);
+            a.feature.inMin = min(a.feature.inMin, b.feature.inMin);
+            a.feature.inMax = max(a.feature.inMax, b.feature.inMax);
+            a.feature.outMin = min(a.feature.outMin, b.feature.outMin);
+            a.feature.outMax = max(a.feature.outMax, b.feature.outMax);
             a.senders.addAll(b.senders); a.receivers.addAll(b.receivers);
             return a;
         }
@@ -187,6 +205,8 @@ public final class AmlStreamingJob {
     public static final class AlertAccumulator implements java.io.Serializable {
         public Set<String> senders = new HashSet<>(), receivers = new HashSet<>();
         public Movement latest;
+        public long inCount, outCount;
+        public BigDecimal inAmount = BigDecimal.ZERO, outAmount = BigDecimal.ZERO;
     }
 
     public static final class AlertAggregate implements AggregateFunction<Movement, AlertAccumulator, AlertAccumulator> {
@@ -195,6 +215,8 @@ public final class AmlStreamingJob {
         @Override public AlertAccumulator createAccumulator() { return new AlertAccumulator(); }
         @Override public AlertAccumulator add(Movement m, AlertAccumulator a) {
             a.latest = m;
+            if (m.direction.equals("in")) { a.inCount++; a.inAmount = a.inAmount.add(m.amount); }
+            else { a.outCount++; a.outAmount = a.outAmount.add(m.amount); }
             // ponytail: cap distinct sets at the configured threshold; later counts are unnecessary for a crossing alert.
             if (m.counterparty != null && m.direction.equals("in") && a.senders.size() < inThreshold) a.senders.add(m.counterparty);
             if (m.counterparty != null && m.direction.equals("out") && a.receivers.size() < outThreshold) a.receivers.add(m.counterparty);
@@ -222,7 +244,8 @@ public final class AmlStreamingJob {
         String dataset = event.path("source_dataset").asText();
         ObjectNode a = JSON.createObjectNode();
         a.put("alert_id", start == null ? alertId(type, version, dataset, event.path("transaction_id").asText(), threshold)
-            : alertId(type, version, dataset, bank, account, currency, Long.toString(start), threshold));
+            : type.equals("large_transaction") ? alertId(type, version, dataset, event.path("transaction_id").asText(), threshold, Long.toString(start), Long.toString(end))
+            : alertId(type, version, dataset, bank, account, currency, Long.toString(start), Long.toString(end), threshold));
         a.put("alert_type", type); a.put("rule_version", version); a.put("source_dataset", dataset);
         a.put("transaction_id", event.path("transaction_id").asText());
         a.put("event_time", LocalDateTime.parse(event.path("event_time").asText(), EVENT_TIME).toString());
@@ -238,18 +261,36 @@ public final class AmlStreamingJob {
 
     public static final class LargeTransaction extends ProcessFunction<String, String> {
         private final BigDecimal threshold; private final String currency, version;
-        public LargeTransaction(String threshold, String currency, String version) { this.threshold = new BigDecimal(threshold); this.currency = currency; this.version = version; }
+        private final long windowMillis;
+        public LargeTransaction(String threshold, String currency, String version, int windowMinutes) {
+            this.threshold = new BigDecimal(threshold); this.currency = currency; this.version = version;
+            this.windowMillis = windowMinutes * 60_000L;
+        }
         @Override public void processElement(String value, Context ctx, Collector<String> out) throws Exception {
             JsonNode e = JSON.readTree(value);
             BigDecimal amount = new BigDecimal(e.path("amount_paid").asText());
-            if (e.path("payment_currency").asText().equals(currency) && amount.compareTo(threshold) >= 0)
-                out.collect(alert("large_transaction", version, e, e.path("source_bank").asText(), e.path("source_account").asText(), currency, amount.toPlainString(), threshold.toPlainString(), null, null));
+            if (e.path("payment_currency").asText().equals(currency) && amount.compareTo(threshold) >= 0) {
+                long timestamp = LocalDateTime.parse(e.path("event_time").asText(), EVENT_TIME).toInstant(ZoneOffset.UTC).toEpochMilli();
+                long start = Math.floorDiv(timestamp, windowMillis) * windowMillis;
+                out.collect(alert("large_transaction", version, e, e.path("source_bank").asText(), e.path("source_account").asText(), currency, amount.toPlainString(), threshold.toPlainString(), start, start + windowMillis));
+            }
         }
     }
 
     public static final class FanAlert extends ProcessWindowFunction<AlertAccumulator, String, String, TimeWindow> {
         private final int inThreshold, outThreshold; private final String version;
-        public FanAlert(int inThreshold, int outThreshold, String version) { this.inThreshold = inThreshold; this.outThreshold = outThreshold; this.version = version; }
+        private final long countThreshold;
+        private final BigDecimal amountThreshold, netThreshold, turnoverMinimum, turnoverNetPercent;
+        private final String currency;
+        public FanAlert(int inThreshold, int outThreshold, String version, JsonNode settings) {
+            this.inThreshold = inThreshold; this.outThreshold = outThreshold; this.version = version;
+            countThreshold = Long.parseLong(setting(settings, "count", "AML_COUNT_THRESHOLD", "0"));
+            amountThreshold = new BigDecimal(setting(settings, "window_amount", "AML_WINDOW_AMOUNT_THRESHOLD", "0"));
+            netThreshold = new BigDecimal(setting(settings, "net_inflow", "AML_NET_INFLOW_THRESHOLD", "0"));
+            currency = setting(settings, "currency", "AML_WINDOW_AMOUNT_CURRENCY", "US Dollar");
+            turnoverMinimum = new BigDecimal(setting(settings, "turnover_min", "AML_TURNOVER_MIN_AMOUNT", "0"));
+            turnoverNetPercent = new BigDecimal(setting(settings, "turnover_percent", "AML_TURNOVER_MAX_NET_PERCENT", "10"));
+        }
         @Override public void process(String key, Context ctx, Iterable<AlertAccumulator> input, Collector<String> out) throws Exception {
             AlertAccumulator a = input.iterator().next(); Movement m = a.latest;
             String direction = m.direction;
@@ -260,10 +301,39 @@ public final class AmlStreamingJob {
                 out.collect(alert(direction.equals("in") ? "fan_in" : "fan_out", version, JSON.readTree(m.event), m.bank, m.account, m.currency, Integer.toString(count), Integer.toString(threshold), ctx.window().getStart(), ctx.window().getEnd()));
                 emitted.update(true);
             }
+            emit(ctx, out, m, "high_in_count", Long.toString(a.inCount), Long.toString(countThreshold),
+                countThreshold > 0 && a.inCount >= countThreshold);
+            emit(ctx, out, m, "high_out_count", Long.toString(a.outCount), Long.toString(countThreshold),
+                countThreshold > 0 && a.outCount >= countThreshold);
+            boolean sameCurrency = m.currency.equals(currency);
+            emit(ctx, out, m, "high_inflow", a.inAmount.toPlainString(), amountThreshold.toPlainString(),
+                sameCurrency && amountThreshold.signum() > 0 && a.inAmount.compareTo(amountThreshold) >= 0);
+            emit(ctx, out, m, "high_outflow", a.outAmount.toPlainString(), amountThreshold.toPlainString(),
+                sameCurrency && amountThreshold.signum() > 0 && a.outAmount.compareTo(amountThreshold) >= 0);
+            BigDecimal net = a.inAmount.subtract(a.outAmount);
+            emit(ctx, out, m, "high_net_inflow", net.toPlainString(), netThreshold.toPlainString(),
+                sameCurrency && netThreshold.signum() > 0 && net.compareTo(netThreshold) >= 0);
+            boolean highTurnover = sameCurrency && turnoverMinimum.signum() > 0
+                && a.inAmount.compareTo(turnoverMinimum) >= 0 && a.outAmount.compareTo(turnoverMinimum) >= 0
+                && net.abs().multiply(BigDecimal.valueOf(100)).compareTo(a.inAmount.multiply(turnoverNetPercent)) <= 0;
+            emit(ctx, out, m, "high_turnover", a.inAmount + "/" + a.outAmount,
+                turnoverMinimum + "/" + turnoverNetPercent + "%", highTurnover);
+            emit(ctx, out, m, "gather_scatter_candidate", a.senders.size() + "/" + a.receivers.size(),
+                inThreshold + "/" + outThreshold, a.senders.size() >= inThreshold && a.receivers.size() >= outThreshold);
+        }
+        private void emit(Context ctx, Collector<String> out, Movement m, String type,
+                          String observed, String threshold, boolean crossed) throws Exception {
+            if (!crossed) return;
+            ValueState<Boolean> emitted = ctx.windowState().getState(new ValueStateDescriptor<>("alert-" + type, Boolean.class));
+            if (Boolean.TRUE.equals(emitted.value())) return;
+            out.collect(alert(type, version, JSON.readTree(m.event), m.bank, m.account, m.currency,
+                observed, threshold, ctx.window().getStart(), ctx.window().getEnd()));
+            emitted.update(true);
         }
         @Override public void clear(Context ctx) throws Exception {
-            ctx.windowState().getState(new ValueStateDescriptor<>("alert-in", Boolean.class)).clear();
-            ctx.windowState().getState(new ValueStateDescriptor<>("alert-out", Boolean.class)).clear();
+            for (String name : new String[]{"in", "out", "high_in_count", "high_out_count", "high_inflow",
+                    "high_outflow", "high_net_inflow", "high_turnover", "gather_scatter_candidate"})
+                ctx.windowState().getState(new ValueStateDescriptor<>("alert-" + name, Boolean.class)).clear();
         }
     }
 
@@ -284,16 +354,25 @@ public final class AmlStreamingJob {
         private transient Connection db;
         @Override public void open(Configuration p) throws Exception { db = connect(); }
         @Override public void invoke(Feature f, Context c) throws Exception {
-            String sql = "INSERT INTO account_window_features VALUES (?,?,?,?,?,?,?, ?,?,?,?,?,?,?) "
+            String sql = "INSERT INTO account_window_features (source_dataset,bank_id,account_id,currency,window_start,window_end,feature_version,"
+                + "in_tx_count,out_tx_count,in_amount_sum,out_amount_sum,net_inflow,fan_in,fan_out,"
+                + "in_amount_avg,in_amount_min,in_amount_max,out_amount_avg,out_amount_min,out_amount_max) "
+                + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 + "ON CONFLICT (source_dataset,bank_id,account_id,currency,window_start,window_end,feature_version) DO UPDATE SET "
                 + "in_tx_count=EXCLUDED.in_tx_count,out_tx_count=EXCLUDED.out_tx_count,in_amount_sum=EXCLUDED.in_amount_sum,"
-                + "out_amount_sum=EXCLUDED.out_amount_sum,net_inflow=EXCLUDED.net_inflow,fan_in=EXCLUDED.fan_in,fan_out=EXCLUDED.fan_out";
+                + "out_amount_sum=EXCLUDED.out_amount_sum,net_inflow=EXCLUDED.net_inflow,fan_in=EXCLUDED.fan_in,fan_out=EXCLUDED.fan_out,"
+                + "in_amount_avg=EXCLUDED.in_amount_avg,in_amount_min=EXCLUDED.in_amount_min,in_amount_max=EXCLUDED.in_amount_max,"
+                + "out_amount_avg=EXCLUDED.out_amount_avg,out_amount_min=EXCLUDED.out_amount_min,out_amount_max=EXCLUDED.out_amount_max";
             try (PreparedStatement s = db.prepareStatement(sql)) {
                 s.setString(1,f.dataset); s.setString(2,f.bank); s.setString(3,f.account); s.setString(4,f.currency);
                 s.setObject(5, LocalDateTime.ofEpochSecond(f.start / 1000, 0, ZoneOffset.UTC));
-                s.setObject(6, LocalDateTime.ofEpochSecond(f.end / 1000, 0, ZoneOffset.UTC)); s.setString(7,"hourly-v1");
+                s.setObject(6, LocalDateTime.ofEpochSecond(f.end / 1000, 0, ZoneOffset.UTC)); s.setString(7,"hourly-v2");
                 s.setLong(8,f.inCount); s.setLong(9,f.outCount); s.setBigDecimal(10,f.inAmount); s.setBigDecimal(11,f.outAmount);
-                s.setBigDecimal(12,f.inAmount.subtract(f.outAmount)); s.setLong(13,f.fanIn); s.setLong(14,f.fanOut); s.executeUpdate();
+                s.setBigDecimal(12,f.inAmount.subtract(f.outAmount)); s.setLong(13,f.fanIn); s.setLong(14,f.fanOut);
+                s.setBigDecimal(15, f.inCount == 0 ? null : f.inAmount.divide(BigDecimal.valueOf(f.inCount), 8, RoundingMode.HALF_UP));
+                s.setBigDecimal(16, f.inMin); s.setBigDecimal(17, f.inMax);
+                s.setBigDecimal(18, f.outCount == 0 ? null : f.outAmount.divide(BigDecimal.valueOf(f.outCount), 8, RoundingMode.HALF_UP));
+                s.setBigDecimal(19, f.outMin); s.setBigDecimal(20, f.outMax); s.executeUpdate();
             }
         }
         @Override public void close() throws Exception { if (db != null) db.close(); }
@@ -339,13 +418,28 @@ public final class AmlStreamingJob {
         return m.dataset.length()+":"+m.dataset+m.bank.length()+":"+m.bank+m.account.length()+":"+m.account+m.currency.length()+":"+m.currency;
     }
 
+    private static String setting(JsonNode settings, String key, String env, String fallback) {
+        return settings.has(key) ? settings.path(key).asText() : System.getenv().getOrDefault(env, fallback);
+    }
+
     public static void main(String[] args) throws Exception {
-        int fanIn = Integer.parseInt(System.getenv().getOrDefault("AML_FAN_IN_THRESHOLD", "10"));
-        int fanOut = Integer.parseInt(System.getenv().getOrDefault("AML_FAN_OUT_THRESHOLD", "10"));
-        String amount = System.getenv().getOrDefault("AML_LARGE_AMOUNT_THRESHOLD", "100000");
-        String currency = System.getenv().getOrDefault("AML_LARGE_AMOUNT_CURRENCY", "US Dollar");
+        JsonNode settings;
+        try (Connection db = connect(); PreparedStatement query = db.prepareStatement("SELECT settings FROM stream_alert_settings WHERE id = TRUE");
+             ResultSet rows = query.executeQuery()) {
+            settings = rows.next() ? JSON.readTree(rows.getString(1)) : JSON.createObjectNode();
+        }
+        int fanIn = Integer.parseInt(setting(settings, "fan_in", "AML_FAN_IN_THRESHOLD", "10"));
+        int fanOut = Integer.parseInt(setting(settings, "fan_out", "AML_FAN_OUT_THRESHOLD", "10"));
+        String amount = setting(settings, "large_amount", "AML_LARGE_AMOUNT_THRESHOLD", "100000");
+        String currency = setting(settings, "large_currency", "AML_LARGE_AMOUNT_CURRENCY", "US Dollar");
         String version = System.getenv().getOrDefault("AML_ALERT_RULE_VERSION", "demo-v1");
-        if (fanIn < 1 || fanOut < 1 || new BigDecimal(amount).signum() <= 0 || currency.isBlank() || version.isBlank())
+        if (!settings.isEmpty()) {
+            String revision = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(settings.toString().getBytes(StandardCharsets.UTF_8))).substring(0, 12);
+            version += "-settings-" + revision;
+        }
+        int alertWindowMinutes = Integer.parseInt(setting(settings, "window_minutes", "AML_ALERT_WINDOW_MINUTES", "60"));
+        if (fanIn < 1 || fanOut < 1 || alertWindowMinutes < 1 || new BigDecimal(amount).signum() <= 0 || currency.isBlank() || version.isBlank())
             throw new IllegalArgumentException("Alert thresholds must be positive and currency/version nonempty");
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
         env.setParallelism(1); env.enableCheckpointing(10000);
@@ -357,7 +451,7 @@ public final class AmlStreamingJob {
         SingleOutputStreamOperator<String> unique = input.keyBy(s -> JSON.readTree(s).path("transaction_id").asText())
             .process(new Deduplicate()).uid("transaction-dedup");
         unique.getSideOutput(CONFLICTS).addSink(new ConflictSink()).uid("postgres-conflicts");
-        unique.process(new LargeTransaction(amount, currency, version)).uid("large-transaction-rule")
+        unique.process(new LargeTransaction(amount, currency, version, alertWindowMinutes)).uid("large-transaction-rule")
             .addSink(new AlertSink()).uid("postgres-large-alerts");
         SingleOutputStreamOperator<Movement> movements = unique.process(new Expand(), Types.GENERIC(Movement.class))
             .assignTimestampsAndWatermarks(WatermarkStrategy.<Movement>forBoundedOutOfOrderness(Duration.ofMinutes(1))
@@ -368,9 +462,9 @@ public final class AmlStreamingJob {
                 Types.GENERIC(Accumulator.class), Types.GENERIC(Accumulator.class), Types.GENERIC(Feature.class)).uid("account-window");
         features.addSink(new FeatureSink()).uid("postgres-features");
         features.getSideOutput(TOO_LATE).addSink(new LateSink()).uid("postgres-late-movements");
-        movements.keyBy(AmlStreamingJob::key).window(TumblingEventTimeWindows.of(Time.hours(1)))
+        movements.keyBy(AmlStreamingJob::key).window(TumblingEventTimeWindows.of(Time.minutes(alertWindowMinutes)))
             .allowedLateness(Time.minutes(5)).trigger(new EveryMovement())
-            .aggregate(new AlertAggregate(fanIn, fanOut), new FanAlert(fanIn, fanOut, version),
+            .aggregate(new AlertAggregate(fanIn, fanOut), new FanAlert(fanIn, fanOut, version, settings),
                 Types.GENERIC(AlertAccumulator.class), Types.GENERIC(AlertAccumulator.class), Types.STRING)
             .uid("fan-alert-rule")
             .addSink(new AlertSink()).uid("postgres-fan-alerts");
