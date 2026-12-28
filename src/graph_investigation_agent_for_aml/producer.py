@@ -87,8 +87,6 @@ def main() -> None:
                 break
             except BufferError:
                 producer.poll(0.1)
-                if failures:
-                    raise RuntimeError(f"Kafka delivery failed: {failures[:3]}")
         producer.poll(0)
         delivered += 1
 

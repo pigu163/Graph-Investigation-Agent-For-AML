@@ -37,20 +37,17 @@ def build_plan_node(decide: Callable, deadline: float, max_tools: int):
             if baseline not in completed:
                 return {"next_action": baseline, "purpose": "Establish the account baseline."}
         try:
-            decision = ModelDecision.model_validate(decide(SYSTEM_PROMPT, {
+            payload = decide(SYSTEM_PROMPT, {
                 "case": state["case"], "evidence": state.get("evidence", []),
                 "events": events, "hypotheses": state.get("hypotheses", []),
                 "available_actions": available + ["finish"],
                 "remaining_seconds": max(0.001, deadline - time.monotonic()),
-            }))
-            if decision.action not in available + ["finish"]:
-                raise ValueError("Model returned an invalid action")
+            })
         except ModelBudgetExceeded:
             return {"next_action": "finish", "stop_reason": "model_budget_exhausted"}
-        except Exception as exc:  # noqa: BLE001 - preserve evidence on model failure.
-            status = getattr(exc, "code", None)
-            detail = f"HTTP_{status}" if isinstance(status, int) else type(exc).__name__
-            return {"next_action": "finish", "stop_reason": f"model_error: {detail}"}
+        decision = ModelDecision.model_validate(payload)
+        if decision.action not in available + ["finish"]:
+            raise ValueError("Model returned an invalid action")
         if time.monotonic() >= deadline:
             return {"next_action": "finish", "stop_reason": "time_budget_exhausted"}
         update = {}

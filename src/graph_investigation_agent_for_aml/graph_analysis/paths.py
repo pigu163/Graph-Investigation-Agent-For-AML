@@ -20,9 +20,7 @@ def _walk(graph_data, *, cycle, max_hops, max_gap_seconds, max_results, max_stat
     _bounded_int("max_gap_seconds", max_gap_seconds, 0, 31 * 24 * 3600)
     _bounded_int("max_results", max_results, 1, MAX_RESULTS)
     _bounded_int("max_states", max_states, 1, MAX_STATES)
-    if graph_data["query"]["direction"] == "in":
-        raise ValueError("graph must include outgoing direction")
-    graph, target = _to_graph(graph_data)
+    graph, target = _to_graph(graph_data, direction="out")
     results = []
     states = 0
     truncated = False

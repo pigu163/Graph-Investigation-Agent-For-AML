@@ -87,30 +87,24 @@ def status():
 
 @app.get("/api/alerts", dependencies=[Depends(authorize)])
 def alerts():
-    try:
-        return {"alerts": read_alerts(), "limit": 100}
-    except psycopg.Error as exc:
-        raise HTTPException(status_code=503, detail="Alert database unavailable or schema not initialized") from exc
+    return {"alerts": read_alerts(), "limit": 100}
 
 
 @app.get("/api/monitoring", dependencies=[Depends(authorize)])
 def monitoring():
-    try:
-        with monitoring_lock:
-            if time.monotonic() < monitoring_cache["expires"]:
-                return monitoring_cache["data"]
-            with db_connect() as conn:
-                totals = conn.execute("""SELECT count(*) AS transactions, max(stored_at) AS latest_archive
-                                         FROM transactions""").fetchone()
-                totals["alerts"] = conn.execute("SELECT count(*) AS count FROM risk_alerts").fetchone()["count"]
-                trend = conn.execute("""SELECT date_trunc('hour', event_time) AS hour, count(*) AS transactions
-                                        FROM transactions GROUP BY 1 ORDER BY 1 DESC LIMIT 24""").fetchall()
-            result = jsonable_encoder({"totals": totals, "hourly_transactions": list(reversed(trend)),
-                                       "updated_at": datetime.now(UTC)})
-            monitoring_cache.update(data=result, expires=time.monotonic() + 30)
-            return result
-    except psycopg.Error as exc:
-        raise HTTPException(status_code=503, detail="Monitoring database unavailable or schema not initialized") from exc
+    with monitoring_lock:
+        if time.monotonic() < monitoring_cache["expires"]:
+            return monitoring_cache["data"]
+        with db_connect() as conn:
+            totals = conn.execute("""SELECT count(*) AS transactions, max(stored_at) AS latest_archive
+                                     FROM transactions""").fetchone()
+            totals["alerts"] = conn.execute("SELECT count(*) AS count FROM risk_alerts").fetchone()["count"]
+            trend = conn.execute("""SELECT date_trunc('hour', event_time) AS hour, count(*) AS transactions
+                                    FROM transactions GROUP BY 1 ORDER BY 1 DESC LIMIT 24""").fetchall()
+        result = jsonable_encoder({"totals": totals, "hourly_transactions": list(reversed(trend)),
+                                   "updated_at": datetime.now(UTC)})
+        monitoring_cache.update(data=result, expires=time.monotonic() + 30)
+        return result
 
 
 @app.get("/api/alerts/stream", dependencies=[Depends(authorize)])

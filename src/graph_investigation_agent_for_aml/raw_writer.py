@@ -48,6 +48,7 @@ def main() -> None:
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
 
+    message = None
     try:
         # Psycopg reads PGHOST, PGDATABASE, PGUSER and PGPASSWORD from the environment.
         with psycopg.connect(autocommit=True, connect_timeout=10) as connection:
@@ -65,59 +66,52 @@ def main() -> None:
                 if message.error():
                     raise KafkaException(message.error())
 
-                try:
-                    event = json.loads(message.value())
-                    if not isinstance(event, dict):
-                        raise TypeError("The Kafka message must be a JSON object")
-                    values = transaction_values(event)
-                    values.update(
-                        kafka_topic=message.topic(),
-                        kafka_partition=message.partition(),
-                        kafka_offset=message.offset(),
-                    )
-                    # ponytail: one transaction per message; batch if throughput needs it.
-                    with connection.transaction():
-                        result = connection.execute(INSERT_TRANSACTION, values)
-                        if result.rowcount == 0:
-                            row = connection.execute(
-                                "SELECT " + ", ".join(BUSINESS_FIELDS) + ", raw_event "
-                                "FROM transactions WHERE transaction_id = %s",
-                                (values["transaction_id"],),
-                            ).fetchone()
-                            if row is None:
-                                raise RuntimeError("Duplicate transaction disappeared during comparison")
-                            if row[:-1] != business_values(values):
-                                connection.execute(
-                                    """INSERT INTO transaction_conflicts
-                                       (kafka_topic, kafka_partition, kafka_offset, transaction_id,
-                                        original_event, conflicting_event)
-                                       VALUES (%s, %s, %s, %s, %s, %s)
-                                       ON CONFLICT DO NOTHING""",
-                                    (message.topic(), message.partition(), message.offset(),
-                                     values["transaction_id"], Jsonb(row[-1]), values["raw_event"]),
-                                )
-                                logger.warning("Conflicting transaction ID %s at %s/%s/%s",
-                                               values["transaction_id"], message.topic(),
-                                               message.partition(), message.offset())
-                    inserted += result.rowcount
+                event = json.loads(message.value())
+                if not isinstance(event, dict):
+                    raise TypeError("The Kafka message must be a JSON object")
+                values = transaction_values(event)
+                values.update(
+                    kafka_topic=message.topic(),
+                    kafka_partition=message.partition(),
+                    kafka_offset=message.offset(),
+                )
+                with connection.transaction():
+                    result = connection.execute(INSERT_TRANSACTION, values)
+                    if result.rowcount == 0:
+                        row = connection.execute(
+                            "SELECT " + ", ".join(BUSINESS_FIELDS) + ", raw_event "
+                            "FROM transactions WHERE transaction_id = %s",
+                            (values["transaction_id"],),
+                        ).fetchone()
+                        if row is None:
+                            raise RuntimeError("Duplicate transaction disappeared during comparison")
+                        if row[:-1] != business_values(values):
+                            connection.execute(
+                                """INSERT INTO transaction_conflicts
+                                   (kafka_topic, kafka_partition, kafka_offset, transaction_id,
+                                    original_event, conflicting_event)
+                                   VALUES (%s, %s, %s, %s, %s, %s)
+                                   ON CONFLICT DO NOTHING""",
+                                (message.topic(), message.partition(), message.offset(),
+                                 values["transaction_id"], Jsonb(row[-1]), values["raw_event"]),
+                            )
+                            logger.warning("Conflicting transaction ID %s at %s/%s/%s",
+                                           values["transaction_id"], message.topic(),
+                                           message.partition(), message.offset())
+                inserted += result.rowcount
 
-                    # Confirm Kafka progress only after PostgreSQL has committed.
-                    # A crash between these steps may replay a row; the primary key deduplicates it.
-                    for partition in consumer.commit(message=message, asynchronous=False):
-                        if partition.error:
-                            raise KafkaException(partition.error)
-                except Exception:
-                    # Stop on bad data or failed writes; never silently skip the message.
-                    logger.exception(
-                        "Failed at %s partition %s offset %s",
-                        message.topic(), message.partition(), message.offset(),
-                    )
-                    raise
-
+                # Confirm Kafka progress only after PostgreSQL has committed.
+                # A crash between these steps may replay a row; the primary key deduplicates it.
+                for partition in consumer.commit(message=message, asynchronous=False):
+                    if partition.error:
+                        raise KafkaException(partition.error)
+                message = None
                 processed += 1
                 if processed % 1000 == 0:
                     logger.info("Processed %s messages; inserted %s rows", processed, inserted)
     finally:
+        if message is not None:
+            logger.error("Failed at %s partition %s offset %s", message.topic(), message.partition(), message.offset())
         consumer.close()
         logger.info("Stopped: processed %s messages; inserted %s rows", processed, inserted)
 

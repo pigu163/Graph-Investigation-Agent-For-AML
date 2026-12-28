@@ -2,7 +2,7 @@
 
 from psycopg.rows import dict_row
 
-from .common import TRANSACTION_COLUMNS, _page, _params, _response
+from .common import TRANSACTION_COLUMNS, _page, _params, _response, _validate_text
 
 
 def get_transactions(connection, dataset, bank, account, start, end, *,
@@ -39,9 +39,7 @@ def get_transactions(connection, dataset, bank, account, start, end, *,
 
 def get_transaction_details(connection, dataset, transaction_id):
     """Return a source-scoped transaction and its provenance, or None if absent."""
-    for name, value in (("dataset", dataset), ("transaction_id", transaction_id)):
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{name} must be a nonempty string")
+    _validate_text(dataset=dataset, transaction_id=transaction_id)
     query = {"dataset": dataset, "transaction_id": transaction_id}
     with connection.cursor(row_factory=dict_row) as cursor:
         cursor.execute(f"SELECT {TRANSACTION_COLUMNS} FROM transactions t "
