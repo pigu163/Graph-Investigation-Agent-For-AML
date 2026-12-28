@@ -59,6 +59,12 @@ def main():
                             available_at = now() + interval '2 seconds'
                         WHERE alert_id = %s AND party = %s
                     """, (status, str(exc.detail), row["alert_id"], row["party"]))
+                except Exception as exc:  # noqa: BLE001 - isolate each queue entry from all investigation failures
+                    # A provider or analysis failure must not stop later queue entries.
+                    owner.execute("""
+                        UPDATE investigation_queue SET status = 'failed', error = %s, updated_at = now()
+                        WHERE alert_id = %s AND party = %s
+                    """, (f"Investigation failed: {type(exc).__name__}", row["alert_id"], row["party"]))
                 owner.commit()
 
 

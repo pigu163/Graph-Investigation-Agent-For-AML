@@ -43,11 +43,14 @@ def build_plan_node(decide: Callable, deadline: float, max_tools: int):
                 "available_actions": available + ["finish"],
                 "remaining_seconds": max(0.001, deadline - time.monotonic()),
             })
+            decision = ModelDecision.model_validate(payload)
+            if decision.action not in available + ["finish"]:
+                raise ValueError("Model returned an invalid action")
         except ModelBudgetExceeded:
             return {"next_action": "finish", "stop_reason": "model_budget_exhausted"}
-        decision = ModelDecision.model_validate(payload)
-        if decision.action not in available + ["finish"]:
-            raise ValueError("Model returned an invalid action")
+        except (OSError, ValueError, TypeError, KeyError, IndexError, RuntimeError) as exc:
+            # Preserve evidence collected before a provider or validation failure.
+            return {"next_action": "finish", "stop_reason": f"model_error: {type(exc).__name__}"}
         if time.monotonic() >= deadline:
             return {"next_action": "finish", "stop_reason": "time_budget_exhausted"}
         update = {}

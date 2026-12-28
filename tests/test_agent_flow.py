@@ -44,6 +44,18 @@ def test_planner_accepts_hypotheses_and_action():
     assert any(item["kind"] == "benign" for item in result["hypotheses"])
 
 
+@pytest.mark.parametrize("failure", [TimeoutError("provider timeout"), ValueError("invalid response")])
+def test_planner_reports_model_failures_after_baseline(failure):
+    """Finish with a reportable model error instead of discarding prior evidence."""
+    def decide(_prompt, _context):
+        raise failure
+
+    node = build_plan_node(decide, time.monotonic() + 5, 8)
+    result = node({"case": {}, "events": [{"action": "get_account_profile"},
+                                             {"action": "get_transactions"}], "evidence": []})
+    assert result == {"next_action": "finish", "stop_reason": f"model_error: {type(failure).__name__}"}
+
+
 @pytest.fixture
 def tx():
     return {"transaction_id": "T1", "event_time": "2026-01-01T09:01:00", "source_bank": "A",

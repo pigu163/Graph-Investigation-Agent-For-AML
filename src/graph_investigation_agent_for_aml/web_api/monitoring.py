@@ -8,21 +8,23 @@ import time
 import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Literal
 
 import psycopg
 from fastapi import Depends, HTTPException
-from pydantic import BaseModel, Field
-from decimal import Decimal
-from psycopg.types.json import Jsonb
-from typing import Literal
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, Field
 
-from .shared import SCORE_LIMITATION, app, authorize, db_connect
 from .alert_groups import DEFAULT_POLICIES, group_alerts
+from .shared import SCORE_LIMITATION, app, authorize, db_connect
 
 monitoring_lock = threading.Lock()
 monitoring_cache = {"expires": 0.0, "data": None}
+ALERT_CANDIDATE_LIMIT = 1000
+ALERT_GROUP_LIMIT = 100
 
 
 @app.get("/api/models", dependencies=[Depends(authorize)])
@@ -116,7 +118,50 @@ def update_alert_policy(policy_id: str, update: PolicyUpdate):
 def read_alerts():
     with db_connect() as conn:
         policies = read_policies(conn)
-        rows = conn.execute("""SELECT a.payload, a.detected_at,
+        rows = conn.execute("""WITH recent_alerts AS (
+                  SELECT a.*, a.payload->>'bank_id' AS bank_id,
+                         a.payload->>'account_id' AS account_id,
+                         a.payload->>'currency' AS currency,
+                         COALESCE(NULLIF(a.payload->>'window_start', '')::timestamp,
+                                  date_trunc('hour', a.event_time)) AS window_start,
+                         COALESCE(NULLIF(a.payload->>'window_end', '')::timestamp,
+                                  date_trunc('hour', a.event_time) + interval '1 hour') AS window_end,
+                         CASE WHEN a.payload->>'rule_version' LIKE '%-settings-%'
+                              THEN a.payload->>'rule_version' ELSE '' END AS configuration_revision
+                  FROM risk_alerts a
+                  ORDER BY a.detected_at DESC, a.alert_id DESC
+                  LIMIT %s
+              ), window_candidates AS (
+                  SELECT DISTINCT ON (source_dataset, bank_id, account_id, currency,
+                                      window_start, window_end, configuration_revision)
+                         source_dataset, bank_id, account_id, currency,
+                         window_start, window_end, configuration_revision, detected_at, alert_id
+                  FROM recent_alerts
+                  ORDER BY source_dataset, bank_id, account_id, currency,
+                           window_start, window_end, configuration_revision,
+                           detected_at DESC, alert_id DESC
+              ), selected_windows AS (
+                  SELECT source_dataset, bank_id, account_id, currency,
+                         window_start, window_end, configuration_revision
+                  FROM window_candidates
+                  ORDER BY detected_at DESC, alert_id DESC
+                  LIMIT %s
+              ), selected_alerts AS (
+                  SELECT a.*
+                  FROM risk_alerts a
+                  JOIN selected_windows w
+                    ON w.source_dataset = a.source_dataset
+                   AND w.bank_id = a.payload->>'bank_id'
+                   AND w.account_id = a.payload->>'account_id'
+                   AND w.currency = a.payload->>'currency'
+                   AND w.window_start = COALESCE(NULLIF(a.payload->>'window_start', '')::timestamp,
+                                                 date_trunc('hour', a.event_time))
+                   AND w.window_end = COALESCE(NULLIF(a.payload->>'window_end', '')::timestamp,
+                                               date_trunc('hour', a.event_time) + interval '1 hour')
+                   AND w.configuration_revision = CASE WHEN a.payload->>'rule_version' LIKE '%-settings-%'
+                                                       THEN a.payload->>'rule_version' ELSE '' END
+              )
+              SELECT a.payload, a.detected_at,
               EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id = a.transaction_id
                       AND t.source_dataset = a.source_dataset) AS transaction_available,
               (SELECT jsonb_build_object('score', s.score, 'model_version', s.model_version,
@@ -125,8 +170,8 @@ def read_alerts():
                FROM transaction_scores s
                WHERE s.source_dataset = a.source_dataset AND s.transaction_id = a.transaction_id
                ORDER BY s.scored_at DESC LIMIT 1) AS score
-              FROM risk_alerts a ORDER BY a.detected_at DESC, a.alert_id DESC""",
-                            (SCORE_LIMITATION,)).fetchall()
+              FROM selected_alerts a ORDER BY a.detected_at DESC, a.alert_id DESC""",
+                            (ALERT_CANDIDATE_LIMIT, ALERT_GROUP_LIMIT, SCORE_LIMITATION)).fetchall()
     alerts = [{**row["payload"], "detected_at": row["detected_at"].isoformat(),
                "transaction_available": row["transaction_available"], "score": row["score"]} for row in rows]
     return group_alerts(alerts, policies)
@@ -154,7 +199,7 @@ def status():
 
 @app.get("/api/alerts", dependencies=[Depends(authorize)])
 def alerts():
-    return {"alerts": read_alerts(), "limit": 100}
+    return {"alerts": read_alerts(), "limit": ALERT_GROUP_LIMIT}
 
 
 @app.get("/api/monitoring", dependencies=[Depends(authorize)])
@@ -180,7 +225,7 @@ async def alert_stream():
         previous = None
         while True:
             try:
-                payload = json.dumps({"alerts": await asyncio.to_thread(read_alerts), "limit": 100}, ensure_ascii=False)
+                payload = json.dumps({"alerts": await asyncio.to_thread(read_alerts), "limit": ALERT_GROUP_LIMIT}, ensure_ascii=False)
                 if payload != previous:
                     yield f"event: snapshot\ndata: {payload}\n\n"
                     previous = payload
