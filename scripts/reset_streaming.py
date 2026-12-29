@@ -66,7 +66,7 @@ def reset(stop=False):
     sql((ROOT / "flink/schema.sql").read_text())
     tables = set(sql("SELECT tablename FROM pg_tables WHERE schemaname='public';").splitlines())
     existing_tables = [
-        table for table in ("investigation_queue", "investigation_cases", "transaction_scores",
+        table for table in ("alert_graph_snapshots", "investigation_queue", "investigation_cases", "transaction_scores",
                             "risk_alerts", "flink_transaction_conflicts", "late_transaction_movements",
                             "transaction_conflicts", "transactions", "account_window_features")
         if table in tables

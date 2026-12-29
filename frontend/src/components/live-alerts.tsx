@@ -37,6 +37,41 @@ type Report = {
 
 const label = (type: string) => ({ fan_in: "Fan-in threshold", fan_out: "Fan-out threshold", large_transaction: "Large transaction" }[type] || type);
 
+function AlertGraph({ alert }: { alert: Alert }) {
+  const [snapshot, setSnapshot] = useState<ComponentProps<typeof CaseGraph>["snapshot"]>();
+  const [selected, setSelected] = useState(alert.transaction.transaction_id);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  async function openGraph() {
+    setLoading(true);
+    setError("");
+    try {
+      const response = await fetch(`/api/backend/alerts/${encodeURIComponent(alert.alert_id)}/graph-snapshot`, { method: "POST" });
+      const data = await response.json();
+      if (!response.ok) {
+        setError(data.detail || "Graph unavailable.");
+        return;
+      }
+      setSnapshot(data);
+    } catch {
+      setError("Graph unavailable. Try again.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return snapshot
+    ? <CaseGraph snapshot={snapshot} selected={selected} onSelect={setSelected} />
+    : <div>
+      <Button size="sm" variant="outline" disabled={loading || !alert.transaction_available} onClick={() => void openGraph()}>
+        {loading ? "Preparing graph…" : "View local graph"}
+      </Button>
+      {loading && <span className="sr-only" role="status">Preparing local graph</span>}
+      {error && <p className="mt-2 text-sm text-destructive" role="alert">{error}</p>}
+    </div>;
+}
+
 export function LiveAlerts() {
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [streamSettings, setStreamSettings] = useState<StreamSettings>();
@@ -252,6 +287,7 @@ export function LiveAlerts() {
       <section className="content-panel min-w-0 p-5" aria-labelledby="details-heading"><p className="text-xs tracking-[.16em] text-muted-foreground uppercase">Evidence</p><h2 id="details-heading" className="mt-1 text-lg font-medium">Priority and evidence</h2>
         {!selected ? <p className="mt-5 text-sm text-muted-foreground">Select an alert to see the transaction and investigation options.</p> : <div className="mt-5 space-y-5"><div className="rounded-2xl border border-white/10 bg-black/15 p-4 text-sm"><p className="font-medium">{selected.priority.toUpperCase()} priority · {selected.strategies.at(-1) || "Single rule signal"}</p><p className="mt-2 text-xs text-muted-foreground">Experimental investigation priority, not proof of wrongdoing. Same-window activity does not establish transaction order or common funds.</p><ul className="mt-3 space-y-1 text-xs">{selected.signals.map((signal) => <li key={signal.alert_id}>{label(signal.alert_type)} · observed {signal.observed} · threshold {signal.threshold} · {signal.rule_version} · transaction {signal.transaction_id}</li>)}</ul></div><div className="rounded-2xl border border-white/10 bg-black/15 p-4 text-sm"><p className="text-xs text-muted-foreground">Investigation anchor transaction</p><p className="break-all font-medium">{selected.transaction.transaction_id}</p><p className="mt-2 text-muted-foreground">{selected.transaction.event_time} · source local time, timezone unknown</p><div className="mt-4 grid gap-3 sm:grid-cols-2"><div><p className="text-xs text-muted-foreground">Sender</p><p className="mt-1 break-all">{selected.transaction.source_bank} / {selected.transaction.source_account}</p></div><div><p className="text-xs text-muted-foreground">Recipient</p><p className="mt-1 break-all">{selected.transaction.destination_bank} / {selected.transaction.destination_account}</p></div></div><p className="mt-4 tabular-nums">Paid {selected.transaction.amount_paid} {selected.transaction.payment_currency} <ArrowRight className="inline size-4" aria-hidden="true" /> received {selected.transaction.amount_received} {selected.transaction.receiving_currency}</p>{selected.window_start && <p className="mt-3 text-xs text-muted-foreground">Event-time window: {selected.window_start} to {selected.window_end}</p>}</div>
           <div><p className="text-sm font-medium">Choose how to review</p><p className="mt-1 text-xs leading-5 text-muted-foreground">Review the signals and transaction above yourself, or start an Agent investigation for the flagged account. The Agent uses the 24 hours ending at the anchor transaction and may return a partial report.</p><div className="mt-3 flex flex-wrap gap-2"><Button size="sm" disabled={running || !selected.transaction_available} onClick={() => void investigate(selected.party)}>Agent review</Button><Button size="sm" variant="outline" onClick={() => void enqueue(selected.party)}>Queue Agent review</Button></div>{queueStatus && <p className="mt-2 text-sm" role="status">{queueStatus}</p>}{!selected.transaction_available && <p className="mt-2 text-xs text-muted-foreground">Waiting for the trigger transaction to be archived.</p>}{running && <p className="mt-3 text-sm text-primary" role="status">Investigation running; waiting for the Agent report…</p>}{error && <p className="mt-3 text-sm text-destructive" role="alert">{error}</p>}</div>
+          <AlertGraph key={selected.alert_id} alert={selected} />
         </div>}
       </section>
     </div>

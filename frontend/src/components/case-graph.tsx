@@ -5,7 +5,7 @@ import { MultiDirectedGraph } from "graphology";
 import Sigma from "sigma";
 
 type Row = { transaction_id: string; source_bank: string; source_account: string; destination_bank: string; destination_account: string; amount_paid: string; payment_currency: string; amount_received: string; receiving_currency: string; event_time: string };
-type Snapshot = { result: { nodes: {bank_id: string; account_id: string}[]; transactions: Row[] }; scope: {truncated: boolean; truncation_reason?: string}; limitations: string[] };
+type Snapshot = { result: { nodes: {bank_id: string; account_id: string}[]; transactions: Row[] }; scope: {truncated: boolean; truncation_reason?: string}; limitations: string[]; query: {start: string}; snapshot_id?: string; event_cutoff?: string };
 const accountKey = (bank: string, account: string) => JSON.stringify([bank, account]);
 
 export default function CaseGraph({ snapshot, selected, onSelect }: { snapshot: Snapshot; selected: string | null; onSelect: (id: string) => void }) {
@@ -34,8 +34,9 @@ export default function CaseGraph({ snapshot, selected, onSelect }: { snapshot: 
   }, [selected, snapshot]);
   const row = snapshot.result.transactions.find((item) => item.transaction_id === selected);
   return <section className="content-panel overflow-hidden p-5">
-    <h2 className="text-lg font-medium">Investigation graph</h2>
-    <p className="mt-2 text-sm text-muted-foreground">{snapshot.scope.truncated ? `Graph truncated: ${snapshot.scope.truncation_reason}` : "Bounded graph returned by the investigation."} {snapshot.limitations.join(" ")}</p>
+    <h2 className="text-lg font-medium">{snapshot.snapshot_id ? "Alert graph snapshot" : "Investigation graph"}</h2>
+    {snapshot.event_cutoff && <p className="mt-2 text-sm text-muted-foreground">{snapshot.query.start} to {snapshot.event_cutoff} · source time</p>}
+    <p className="mt-2 text-sm text-muted-foreground">{snapshot.scope.truncated && `Graph truncated: ${snapshot.scope.truncation_reason}. `}{snapshot.limitations.join(" ")}</p>
     <div ref={container} className="mt-4 h-[360px] bg-[#0a1020]" role="img" aria-label="Directed transaction graph. Use the transaction list to select an edge." />
     {error && <p role="status">{error}</p>}
     <div className="mt-4 max-h-48 overflow-auto"><ul>{snapshot.result.transactions.map((item) => <li key={item.transaction_id}><button className="text-sm text-primary underline" onClick={() => onSelect(item.transaction_id)} aria-pressed={selected === item.transaction_id}>{item.transaction_id}</button></li>)}</ul></div>

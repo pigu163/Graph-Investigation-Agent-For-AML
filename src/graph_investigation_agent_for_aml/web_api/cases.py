@@ -9,10 +9,36 @@ from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
 from ..agent.models import InvestigationRequest
+from ..graph_analysis.snapshots import build_snapshot, read_snapshot, save_snapshot
 from ..investigation import get_transaction_details
 from .models import Disposition, StartInvestigation
-from .service import investigation_case, run_investigation
+from .service import archived_trigger, investigation_case, run_investigation
 from .shared import app, authorize, db_connect
+
+
+@app.post("/api/alerts/{alert_id}/graph-snapshot", dependencies=[Depends(authorize)])
+def alert_graph_snapshot(alert_id: str) -> dict:
+    """Return the alert transaction's saved graph, building it on first use.
+
+    Args:
+        alert_id: Alert identifier used to resolve the trigger transaction.
+
+    Returns:
+        The persisted graph and its snapshot ID.
+    """
+    with db_connect() as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        conn.execute("SET statement_timeout = '15s'")
+        _, transaction = archived_trigger(conn, alert_id)
+        dataset, transaction_id = transaction["source_dataset"], transaction["transaction_id"]
+        saved = read_snapshot(conn, dataset, transaction_id)
+        if saved is not None:
+            return saved
+        graph = build_snapshot(conn, transaction)
+        # Finish the read snapshot before competing inserts use read committed.
+        conn.commit()
+        conn.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        return save_snapshot(conn, dataset, transaction_id, graph)
 
 
 @app.post("/api/investigations", dependencies=[Depends(authorize)])
