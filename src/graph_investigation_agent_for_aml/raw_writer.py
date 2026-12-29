@@ -54,6 +54,8 @@ def main() -> None:
         with psycopg.connect(autocommit=True, connect_timeout=10) as connection:
             connection.execute(CREATE_TABLE)
             connection.execute(ADD_SOURCE_COLUMNS)
+            connection.execute("""CREATE INDEX IF NOT EXISTS idx_transactions_dataset_time
+                                  ON transactions (source_dataset, event_time)""")
             connection.execute("""CREATE INDEX IF NOT EXISTS idx_transactions_sender_history
                                   ON transactions (source_dataset, source_bank, source_account, payment_currency, event_time)""")
             connection.execute(CREATE_CONFLICT_TABLE)

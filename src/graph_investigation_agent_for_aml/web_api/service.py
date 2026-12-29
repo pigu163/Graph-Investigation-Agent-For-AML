@@ -11,18 +11,30 @@ from psycopg.types.json import Jsonb
 from ..agent.cli import load_key, model_decision, report_exit_code
 from ..agent.graph import build_graph
 from ..agent.models import InvestigationRequest
+from ..queries.common import TRANSACTION_COLUMNS
 from .shared import SCORE_LIMITATION, db_connect
 
 
-def investigation_case(conn, alert_id, party):
+def archived_trigger(conn, alert_id):
+    """Resolve an alert and validate its archived trigger at the API boundary.
+
+    Args:
+        conn: PostgreSQL connection.
+        alert_id: Alert identifier.
+
+    Returns:
+        The alert payload and archived transaction.
+
+    Raises:
+        HTTPException: If the alert is missing or its trigger cannot be verified.
+    """
     row = conn.execute("SELECT payload FROM risk_alerts WHERE alert_id = %s", (alert_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Alert not found")
     alert = row["payload"]
     event = alert["transaction"]
-    stored = conn.execute("""SELECT source_bank, source_account, destination_bank, destination_account,
-        event_time, amount_paid, payment_currency, amount_received, receiving_currency
-        FROM transactions WHERE source_dataset = %s AND transaction_id = %s""",
+    stored = conn.execute(f"""SELECT {TRANSACTION_COLUMNS}
+        FROM transactions t WHERE source_dataset = %s AND transaction_id = %s""",
         (alert["source_dataset"], alert["transaction_id"])).fetchone()
     if stored is None:
         raise HTTPException(status_code=409, detail="Trigger transaction is not archived yet; retry shortly")
@@ -31,6 +43,21 @@ def investigation_case(conn, alert_id, party):
             or stored["event_time"] != datetime.strptime(event["event_time"], "%Y/%m/%d %H:%M")
             or any(stored[name] != Decimal(event[name]) for name in ("amount_paid", "amount_received"))):
         raise HTTPException(status_code=409, detail="Alert transaction differs from archived transaction")
+    return alert, stored
+
+
+def investigation_case(conn, alert_id, party):
+    """Build the investigation context for an archived alert trigger.
+
+    Args:
+        conn: PostgreSQL connection.
+        alert_id: Alert identifier.
+        party: Sender or recipient to investigate.
+
+    Returns:
+        The case context and optional transaction score.
+    """
+    alert, stored = archived_trigger(conn, alert_id)
     prefix = "source" if party == "sender" else "destination"
     event_time = stored["event_time"]
     request = InvestigationRequest(dataset=alert["source_dataset"], bank=stored[f"{prefix}_bank"],

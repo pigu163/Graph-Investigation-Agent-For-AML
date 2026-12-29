@@ -22,7 +22,7 @@ docker compose run --rm producer \
   --bootstrap-servers kafka:29092 --sort-event-time --rate 500 --limit 5000
 ```
 
-Open [monitoring](http://localhost:3000), [Kafka UI](http://localhost:8080) or [Flink UI](http://localhost:8081). To investigate from the alert list, set `DS_key` in the root `.env` before starting the API. Open an alert, select the sender or recipient, and run the investigation to view the saved report and its graph evidence. The rules use illustrative thresholds; event-time windows, replay and reset instructions are in the [streaming guide](streaming/README.md).
+Open [monitoring](http://localhost:3000), [Kafka UI](http://localhost:8080) or [Flink UI](http://localhost:8081). In an alert, **View local graph** saves a two-hop snapshot in PostgreSQL on first use and reuses it on later views. For an existing database, rerun the `flink/schema.sql` command above to add the snapshot table. To run an Agent investigation from an alert, set `DS_key` in the root `.env` before starting the API. The rules use illustrative thresholds; event-time windows, replay and reset instructions are in the [streaming guide](streaming/README.md).
 
 Run `docker compose stop` to stop services while preserving their data in `volume/`. To run the frontend alone, use `docker compose up -d --build --wait frontend`; see the [frontend guide](frontend/README.md) for local development.
 

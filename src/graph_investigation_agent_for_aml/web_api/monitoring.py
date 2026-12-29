@@ -126,7 +126,7 @@ def read_alerts():
                                   date_trunc('hour', a.event_time)) AS window_start,
                          COALESCE(NULLIF(a.payload->>'window_end', '')::timestamp,
                                   date_trunc('hour', a.event_time) + interval '1 hour') AS window_end,
-                         CASE WHEN a.payload->>'rule_version' LIKE '%-settings-%'
+                         CASE WHEN strpos(a.payload->>'rule_version', '-settings-') > 0
                               THEN a.payload->>'rule_version' ELSE '' END AS configuration_revision
                   FROM risk_alerts a
                   ORDER BY a.detected_at DESC, a.alert_id DESC
@@ -158,7 +158,7 @@ def read_alerts():
                                                  date_trunc('hour', a.event_time))
                    AND w.window_end = COALESCE(NULLIF(a.payload->>'window_end', '')::timestamp,
                                                date_trunc('hour', a.event_time) + interval '1 hour')
-                   AND w.configuration_revision = CASE WHEN a.payload->>'rule_version' LIKE '%-settings-%'
+                   AND w.configuration_revision = CASE WHEN strpos(a.payload->>'rule_version', '-settings-') > 0
                                                        THEN a.payload->>'rule_version' ELSE '' END
               )
               SELECT a.payload, a.detected_at,

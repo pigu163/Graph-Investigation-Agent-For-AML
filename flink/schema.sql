@@ -86,6 +86,19 @@ CREATE TABLE IF NOT EXISTS risk_alerts (
 -- Support recent-alert queries ordered by detection time and alert ID.
 CREATE INDEX IF NOT EXISTS idx_risk_alerts_detected ON risk_alerts (detected_at DESC, alert_id);
 
+-- Keep one immutable graph per trigger transaction and expansion strategy.
+CREATE TABLE IF NOT EXISTS alert_graph_snapshots (
+    snapshot_id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source_dataset TEXT NOT NULL,
+    transaction_id TEXT NOT NULL,
+    strategy_version TEXT NOT NULL,
+    window_start TIMESTAMP NOT NULL,
+    window_end TIMESTAMP NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    graph JSONB NOT NULL,
+    UNIQUE (source_dataset, transaction_id, strategy_version)
+);
+
 /*
 Store an investigation case, its current status, report and any error or
 analyst disposition. created_at and updated_at track case persistence.

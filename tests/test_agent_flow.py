@@ -247,3 +247,23 @@ def test_truncated_search_preserves_observed_indicator():
         "hypotheses": [{"claim": "Fan-out", "status": "supported", "evidence_refs": [0]}],
     })
     assert report["hypotheses"][0]["status"] == "supported"
+
+
+def test_history_is_available_before_expansion_and_reportable():
+    """Let the Agent request historical context and cite it without a graph."""
+    def decide(_prompt, context):
+        assert "expand_transaction_graph" in context["available_actions"]
+        assert "detect_fan_in" not in context["available_actions"]
+        return {"action": "compare_account_history", "purpose": "Check for recurring settlement.",
+                "hypotheses": [{"id": "h1", "claim": "Recurring settlement", "kind": "benign"}]}
+
+    node = build_plan_node(decide, time.monotonic() + 5, 8)
+    state = {"case": {}, "events": [{"action": "get_account_profile"}, {"action": "get_transactions"}]}
+    assert node(state)["next_action"] == "compare_account_history"
+    history = {"tool": "compare_account_history", "result": {"history": []}}
+    report = build_report({**state, "stop_reason": "agent_finished", "evidence": [history],
+                           "hypotheses": [{"claim": "History is limited", "kind": "data_limitation",
+                                           "status": "supported", "evidence_refs": [0]}]})
+    assert report["hypotheses"][0]["evidence_refs"] == [0]
+    assert report["evidence"] == [history]
+    assert report["selected_transaction_ids"] == []
