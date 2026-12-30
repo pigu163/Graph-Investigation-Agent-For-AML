@@ -6,13 +6,13 @@ from langgraph.graph import END, START, StateGraph
 
 from .agents.investigator import SYSTEM_PROMPT
 from .errors import ModelBudgetExceeded
-from .nodes import build_plan_node, build_report_node, build_tool_node
+from .nodes import build_plan_node, build_tool_node, report_node
 from .state import InvestigationState
 
 __all__ = ["SYSTEM_PROMPT", "ModelBudgetExceeded", "build_graph"]
 
 
-def build_graph(connection, decide: Callable, *, max_tools=8, timeout_seconds=120):
+def build_graph(connection, decide: Callable, *, max_tools=8, timeout_seconds=120, event_sink=None):
     """Build the bounded plan, tool, and report workflow.
 
     Args:
@@ -39,8 +39,8 @@ def build_graph(connection, decide: Callable, *, max_tools=8, timeout_seconds=12
     # the loop: after each tool, ask the model whether to continue or finish.
     builder = StateGraph(InvestigationState)
     builder.add_node("plan", build_plan_node(decide, deadline, max_tools))
-    builder.add_node("tool", build_tool_node(connection, deadline))
-    builder.add_node("report", build_report_node())
+    builder.add_node("tool", build_tool_node(connection, deadline, event_sink))
+    builder.add_node("report", report_node)
     builder.add_edge(START, "plan")
     builder.add_conditional_edges("plan", lambda s: "report" if s["next_action"] == "finish" else "tool",
                                   {"tool": "tool", "report": "report"})

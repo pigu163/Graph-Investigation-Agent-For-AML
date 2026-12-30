@@ -7,24 +7,24 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
 import psycopg
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Query
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
 from .alert_groups import DEFAULT_POLICIES, group_alerts
+from .alert_query import PAGE_QUERY
 from .shared import SCORE_LIMITATION, app, authorize, db_connect
 
 monitoring_lock = threading.Lock()
 monitoring_cache = {"expires": 0.0, "data": None}
-ALERT_CANDIDATE_LIMIT = 1000
-ALERT_GROUP_LIMIT = 100
+ALERT_PAGE_SIZE = 50
 
 
 @app.get("/api/models", dependencies=[Depends(authorize)])
@@ -115,52 +115,19 @@ def update_alert_policy(policy_id: str, update: PolicyUpdate):
         return read_policies(conn)
 
 
-def read_alerts():
+def read_alerts(*, page=1, page_size=ALERT_PAGE_SIZE, search="", priority=None,
+                status=None, rule=None, start=None, end=None):
     with db_connect() as conn:
+        conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         policies = read_policies(conn)
-        rows = conn.execute("""WITH recent_alerts AS (
-                  SELECT a.*, a.payload->>'bank_id' AS bank_id,
-                         a.payload->>'account_id' AS account_id,
-                         a.payload->>'currency' AS currency,
-                         COALESCE(NULLIF(a.payload->>'window_start', '')::timestamp,
-                                  date_trunc('hour', a.event_time)) AS window_start,
-                         COALESCE(NULLIF(a.payload->>'window_end', '')::timestamp,
-                                  date_trunc('hour', a.event_time) + interval '1 hour') AS window_end,
-                         CASE WHEN strpos(a.payload->>'rule_version', '-settings-') > 0
-                              THEN a.payload->>'rule_version' ELSE '' END AS configuration_revision
-                  FROM risk_alerts a
-                  ORDER BY a.detected_at DESC, a.alert_id DESC
-                  LIMIT %s
-              ), window_candidates AS (
-                  SELECT DISTINCT ON (source_dataset, bank_id, account_id, currency,
-                                      window_start, window_end, configuration_revision)
-                         source_dataset, bank_id, account_id, currency,
-                         window_start, window_end, configuration_revision, detected_at, alert_id
-                  FROM recent_alerts
-                  ORDER BY source_dataset, bank_id, account_id, currency,
-                           window_start, window_end, configuration_revision,
-                           detected_at DESC, alert_id DESC
-              ), selected_windows AS (
-                  SELECT source_dataset, bank_id, account_id, currency,
-                         window_start, window_end, configuration_revision
-                  FROM window_candidates
-                  ORDER BY detected_at DESC, alert_id DESC
-                  LIMIT %s
-              ), selected_alerts AS (
-                  SELECT a.*
-                  FROM risk_alerts a
-                  JOIN selected_windows w
-                    ON w.source_dataset = a.source_dataset
-                   AND w.bank_id = a.payload->>'bank_id'
-                   AND w.account_id = a.payload->>'account_id'
-                   AND w.currency = a.payload->>'currency'
-                   AND w.window_start = COALESCE(NULLIF(a.payload->>'window_start', '')::timestamp,
-                                                 date_trunc('hour', a.event_time))
-                   AND w.window_end = COALESCE(NULLIF(a.payload->>'window_end', '')::timestamp,
-                                               date_trunc('hour', a.event_time) + interval '1 hour')
-                   AND w.configuration_revision = CASE WHEN strpos(a.payload->>'rule_version', '-settings-') > 0
-                                                       THEN a.payload->>'rule_version' ELSE '' END
-              )
+        selection = conn.execute(PAGE_QUERY, {
+            "policies": Jsonb(policies), "search": search.strip().lower(), "priority": priority,
+            "status": status, "rule": rule, "start": start or None, "end": end or None,
+            "limit": page_size, "offset": (page - 1) * page_size,
+        }).fetchone()
+        selected = selection["groups"]
+        alert_ids = [alert_id for group in selected for alert_id in group["alert_ids"]]
+        rows = conn.execute("""
               SELECT a.payload, a.detected_at,
               EXISTS (SELECT 1 FROM transactions t WHERE t.transaction_id = a.transaction_id
                       AND t.source_dataset = a.source_dataset) AS transaction_available,
@@ -170,11 +137,17 @@ def read_alerts():
                FROM transaction_scores s
                WHERE s.source_dataset = a.source_dataset AND s.transaction_id = a.transaction_id
                ORDER BY s.scored_at DESC LIMIT 1) AS score
-              FROM selected_alerts a ORDER BY a.detected_at DESC, a.alert_id DESC""",
-                            (ALERT_CANDIDATE_LIMIT, ALERT_GROUP_LIMIT, SCORE_LIMITATION)).fetchall()
+              FROM risk_alerts a WHERE a.alert_id = ANY(%s)
+              ORDER BY a.detected_at DESC, a.alert_id DESC""",
+                            (SCORE_LIMITATION, alert_ids)).fetchall()
     alerts = [{**row["payload"], "detected_at": row["detected_at"].isoformat(),
                "transaction_available": row["transaction_available"], "score": row["score"]} for row in rows]
-    return group_alerts(alerts, policies)
+    by_id = {group["group_id"]: group for group in group_alerts(alerts, policies)}
+    groups = [{**by_id[item["group_id"]], "investigation_status": item["investigation_status"]}
+              for item in selected]
+    total = selection["total"]
+    return {"alerts": groups, "total": total, "page": page, "page_size": page_size,
+            "has_more": page * page_size < total}
 
 
 def flink_status():
@@ -187,19 +160,47 @@ def flink_status():
         return "unavailable"
 
 
+def archive_health(conn):
+    """Report whether alert evidence is being archived and keeping up."""
+    table = conn.execute("SELECT to_regclass('public.stream_consumer_status') AS name").fetchone()["name"]
+    if table is None:
+        return {"status": "not_configured", "unarchived_alerts": None}
+    heartbeat = conn.execute("""SELECT last_seen_at, last_archived_at, last_transaction_id
+                               FROM stream_consumer_status WHERE service_name = 'raw-writer'""").fetchone()
+    unarchived = conn.execute("""SELECT count(*) AS count
+                                FROM risk_alerts a
+                                LEFT JOIN transactions t ON t.source_dataset = a.source_dataset
+                                                         AND t.transaction_id = a.transaction_id
+                                WHERE t.transaction_id IS NULL""").fetchone()["count"]
+    if heartbeat is None or heartbeat["last_seen_at"] < datetime.now(UTC) - timedelta(seconds=15):
+        state = "not_running"
+    elif unarchived:
+        state = "lagging"
+    else:
+        state = "ready"
+    return {"status": state, "unarchived_alerts": unarchived,
+            "last_seen_at": heartbeat["last_seen_at"] if heartbeat else None,
+            "last_archived_at": heartbeat["last_archived_at"] if heartbeat else None,
+            "last_transaction_id": heartbeat["last_transaction_id"] if heartbeat else None}
+
+
 @app.get("/api/status", dependencies=[Depends(authorize)])
 def status():
     try:
         with db_connect() as conn:
             ready = conn.execute("SELECT to_regclass('public.risk_alerts') IS NOT NULL AS ready").fetchone()["ready"]
+            archive = archive_health(conn)
     except psycopg.Error:
-        return {"database": "unavailable", "flink": flink_status()}
-    return {"database": "ready" if ready else "schema_missing", "flink": flink_status()}
+        return {"database": "unavailable", "archive": {"status": "unavailable"}, "flink": flink_status()}
+    return {"database": "ready" if ready else "schema_missing", "archive": archive, "flink": flink_status()}
 
 
 @app.get("/api/alerts", dependencies=[Depends(authorize)])
-def alerts():
-    return {"alerts": read_alerts(), "limit": ALERT_GROUP_LIMIT}
+def alerts(page: int = Query(1, ge=1), page_size: int = Query(ALERT_PAGE_SIZE, ge=1, le=100),
+           search: str = "", priority: str | None = None, status: str | None = None,
+           rule: str | None = None, start: str | None = None, end: str | None = None):
+    return read_alerts(page=page, page_size=page_size, search=search, priority=priority,
+                       status=status, rule=rule, start=start, end=end)
 
 
 @app.get("/api/monitoring", dependencies=[Depends(authorize)])
@@ -211,21 +212,27 @@ def monitoring():
             totals = conn.execute("""SELECT count(*) AS transactions, max(stored_at) AS latest_archive
                                      FROM transactions""").fetchone()
             totals["alerts"] = conn.execute("SELECT count(*) AS count FROM risk_alerts").fetchone()["count"]
+            archive = archive_health(conn)
             trend = conn.execute("""SELECT date_trunc('hour', event_time) AS hour, count(*) AS transactions
                                     FROM transactions GROUP BY 1 ORDER BY 1 DESC LIMIT 24""").fetchall()
         result = jsonable_encoder({"totals": totals, "hourly_transactions": list(reversed(trend)),
+                                   "archive": archive,
                                    "updated_at": datetime.now(UTC)})
         monitoring_cache.update(data=result, expires=time.monotonic() + 30)
         return result
 
 
 @app.get("/api/alerts/stream", dependencies=[Depends(authorize)])
-async def alert_stream():
+async def alert_stream(page: int = Query(1, ge=1), page_size: int = Query(ALERT_PAGE_SIZE, ge=1, le=100),
+                       search: str = "", priority: str | None = None, status: str | None = None,
+                       rule: str | None = None, start: str | None = None, end: str | None = None):
     async def events():
         previous = None
         while True:
             try:
-                payload = json.dumps({"alerts": await asyncio.to_thread(read_alerts), "limit": ALERT_GROUP_LIMIT}, ensure_ascii=False)
+                payload = json.dumps(await asyncio.to_thread(
+                    read_alerts, page=page, page_size=page_size, search=search, priority=priority,
+                    status=status, rule=rule, start=start, end=end), ensure_ascii=False, default=str)
                 if payload != previous:
                     yield f"event: snapshot\ndata: {payload}\n\n"
                     previous = payload

@@ -3,8 +3,9 @@
 from fastapi import Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
 
-from .models import QueueInvestigation, StartInvestigation
 from .alert_groups import group_alerts
+from .models import QueueInvestigation, StartInvestigation
+from .service import archived_trigger
 from .shared import app, authorize, db_connect
 
 
@@ -14,6 +15,8 @@ def enqueue_investigation(request: QueueInvestigation):
         alert = conn.execute("SELECT payload, detected_at FROM risk_alerts WHERE alert_id = %s", (request.alert_id,)).fetchone()
         if alert is None:
             raise HTTPException(status_code=404, detail="Alert not found")
+        # Queueing also requires the evidence boundary used by direct investigations.
+        archived_trigger(conn, request.alert_id)
         if request.group_id:
             grouped = group_alerts([{**alert["payload"], "detected_at": alert["detected_at"].isoformat()}])[0]
             if request.group_id != grouped["group_id"] or request.party != grouped["party"]:
@@ -36,7 +39,7 @@ def enqueue_investigation(request: QueueInvestigation):
                               AND NOT EXISTS (SELECT 1 FROM investigation_queue WHERE group_id = %s)""",
                          (request.group_id, request.alert_id, request.party, request.group_id))
             row = conn.execute("""
-                INSERT INTO investigation_queue (alert_id, party, priority, group_id) VALUES (%s, %s, %s, %s)
+                INSERT INTO investigation_queue (alert_id, party, priority, group_id, window_hours) VALUES (%s, %s, %s, %s, %s)
                 ON CONFLICT (group_id) DO UPDATE SET
                   alert_id = CASE WHEN investigation_queue.status = 'queued' AND
                     (SELECT event_time FROM risk_alerts WHERE alert_id = EXCLUDED.alert_id) >=
@@ -46,18 +49,20 @@ def enqueue_investigation(request: QueueInvestigation):
                     (SELECT event_time FROM risk_alerts WHERE alert_id = EXCLUDED.alert_id) >=
                     (SELECT event_time FROM risk_alerts WHERE alert_id = investigation_queue.alert_id)
                     THEN EXCLUDED.party ELSE investigation_queue.party END,
+                  window_hours = CASE WHEN investigation_queue.status = 'queued' THEN EXCLUDED.window_hours ELSE investigation_queue.window_hours END,
                   priority = GREATEST(investigation_queue.priority, EXCLUDED.priority), updated_at = now()
                 RETURNING alert_id, party, priority, status, case_id, error
-            """, (request.alert_id, request.party, request.priority, request.group_id)).fetchone()
+            """, (request.alert_id, request.party, request.priority, request.group_id, request.window_hours)).fetchone()
             return jsonable_encoder(row)
         row = conn.execute("""
-            INSERT INTO investigation_queue (alert_id, party, priority)
-            VALUES (%s, %s, %s)
+            INSERT INTO investigation_queue (alert_id, party, priority, window_hours)
+            VALUES (%s, %s, %s, %s)
             ON CONFLICT (alert_id, party) DO UPDATE
               SET priority = GREATEST(investigation_queue.priority, EXCLUDED.priority),
+                  window_hours = CASE WHEN investigation_queue.status = 'queued' THEN EXCLUDED.window_hours ELSE investigation_queue.window_hours END,
                   updated_at = now()
             RETURNING alert_id, party, priority, status, case_id, error
-        """, (request.alert_id, request.party, request.priority)).fetchone()
+        """, (request.alert_id, request.party, request.priority, request.window_hours)).fetchone()
     return jsonable_encoder(row)
 
 
@@ -65,8 +70,8 @@ def enqueue_investigation(request: QueueInvestigation):
 def list_investigation_queue():
     with db_connect() as conn:
         rows = conn.execute("""
-            SELECT alert_id, party, priority, status, case_id, error, created_at, updated_at
-            FROM investigation_queue ORDER BY priority DESC, created_at LIMIT 100
+            SELECT alert_id, party, priority, status, case_id, error, group_id, window_hours, created_at, updated_at
+            FROM investigation_queue ORDER BY priority DESC, created_at
         """).fetchall()
     return jsonable_encoder({"items": rows})
 

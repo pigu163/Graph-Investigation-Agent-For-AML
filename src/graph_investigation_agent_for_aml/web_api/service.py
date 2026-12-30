@@ -46,7 +46,7 @@ def archived_trigger(conn, alert_id):
     return alert, stored
 
 
-def investigation_case(conn, alert_id, party):
+def investigation_case(conn, alert_id, party, window_hours=24):
     """Build the investigation context for an archived alert trigger.
 
     Args:
@@ -61,7 +61,7 @@ def investigation_case(conn, alert_id, party):
     prefix = "source" if party == "sender" else "destination"
     event_time = stored["event_time"]
     request = InvestigationRequest(dataset=alert["source_dataset"], bank=stored[f"{prefix}_bank"],
-                                   account=stored[f"{prefix}_account"], start=event_time - timedelta(hours=24),
+                                   account=stored[f"{prefix}_account"], start=event_time - timedelta(hours=window_hours),
                                    end=event_time + timedelta(microseconds=1),
                                    question="Investigate the selected account's transaction patterns and consider legitimate explanations.")
     score = conn.execute("""SELECT score, model_version, feature_cutoff, scored_at FROM transaction_scores
@@ -75,27 +75,70 @@ def investigation_case(conn, alert_id, party):
             "score": jsonable_encoder(score), "selected_party": party, "created_at": datetime.now(UTC).isoformat()}
 
 
-def run_investigation(conn, case):
-    with db_connect() as owner:
+def run_investigation(conn, case, owner=None):
+    reserved = owner is not None
+    owner = owner or db_connect()
+    try:
         available = owner.execute(
             "SELECT pg_try_advisory_lock(hashtextextended('aml-investigation-capacity', 0)) AS available"
         ).fetchone()["available"]
         if not available:
             raise HTTPException(status_code=429, detail="An investigation is already running; retry when it completes")
-        owner.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (case["case_id"],))
+        if not reserved:
+            reserve_case(case, owner)
+        owner.execute("UPDATE investigation_cases SET status = 'running', updated_at = now() WHERE case_id = %s",
+                      (case["case_id"],))
+        owner.commit()
         return execute_investigation(conn, case)
+    finally:
+        owner.close()
+
+
+def reserve_case(case, owner=None):
+    """Hold a case lock until its investigation finishes or the worker exits."""
+    owner = owner or db_connect()
+    try:
+        owner.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (case["case_id"],))
+        owner.execute("""INSERT INTO investigation_cases (case_id, case_data, status)
+                         VALUES (%s, %s, 'pending') ON CONFLICT (case_id) DO NOTHING""",
+                      (case["case_id"], Jsonb({**case, "progress": []})))
+        owner.commit()
+    except Exception:
+        owner.close()
+        raise
+    return owner
+
+
+def run_saved_investigation(case, owner):
+    """Run a case created by an asynchronous API request."""
+    try:
+        with db_connect() as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            run_investigation(conn, case, owner)
+    except HTTPException as exc:
+        with db_connect() as writer:
+            writer.execute("""UPDATE investigation_cases SET status = 'failed', error = %s, updated_at = now()
+                             WHERE case_id = %s AND status IN ('pending', 'running')""",
+                           (str(exc.detail), case["case_id"]))
+    finally:
+        owner.close()
 
 
 def execute_investigation(conn, case):
+    def record_event(event):
+        with db_connect() as writer:
+            writer.execute("""UPDATE investigation_cases
+                             SET case_data = jsonb_set(case_data, '{progress}',
+                                 COALESCE(case_data->'progress', '[]'::jsonb) || %s::jsonb, true),
+                                 updated_at = now() WHERE case_id = %s""",
+                           (Jsonb([event]), case["case_id"]))
+
     try:
-        decide = model_decision(load_key(), max_calls=20)
-    except ValueError as exc:
-        raise HTTPException(status_code=503, detail="Investigation model is not configured") from exc
-    with db_connect() as writer:
-        writer.execute("INSERT INTO investigation_cases (case_id, case_data, status) VALUES (%s, %s, 'running')",
-                       (case["case_id"], Jsonb(case)))
-    try:
-        result = build_graph(conn, decide, max_tools=8, timeout_seconds=120).invoke(
+        try:
+            decide = model_decision(load_key(), max_calls=20)
+        except ValueError as exc:
+            raise HTTPException(status_code=503, detail="Investigation model is not configured") from exc
+        result = build_graph(conn, decide, max_tools=8, timeout_seconds=120, event_sink=record_event).invoke(
             {"case": case, "evidence": [], "events": [], "graph_data": None}, {"recursion_limit": 21})
         report = result["report"]
         if case.get("score") is not None:
@@ -104,6 +147,7 @@ def execute_investigation(conn, case):
                            "requests": decide.calls, "usage": decide.usage}
         report = jsonable_encoder(report)
         status = "completed" if report_exit_code(report) == 0 else "partial"
+        report["run_status"] = status
         with db_connect() as writer:
             writer.execute("UPDATE investigation_cases SET status = %s, report = %s, updated_at = now() WHERE case_id = %s",
                            (status, Jsonb(report), case["case_id"]))

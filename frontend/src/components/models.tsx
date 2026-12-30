@@ -18,9 +18,12 @@ export function Models() {
       .catch(() => { if (!controller.signal.aborted) setError("MLflow tracking server unavailable or not configured"); });
     return () => controller.abort();
   }, []);
-  return <section className="content-panel p-7">
-    <h1 className="text-2xl font-semibold">Registered models</h1>
-    {error && <p role="status" className="mt-4 text-muted-foreground">{error}</p>}
+  return <section className="content-panel p-5">
+    <h2 className="text-lg font-medium">Registered models</h2>
+    {error && <div role="status" className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/5 p-4 text-sm">
+      <p className="font-medium text-amber-200">Registry unavailable</p>
+      <p className="mt-1 text-muted-foreground">Connect an MLflow tracking server to view registered models and metrics.</p>
+    </div>}
     {!error && !models && <p className="mt-4">Loading models…</p>}
     {models?.length === 0 && <p className="mt-4 text-muted-foreground">No registered models.</p>}
     {models?.map((model) => <div key={model.name} className="mt-6 border-t border-white/10 pt-4">

@@ -154,6 +154,7 @@ ALTER TABLE investigation_queue ADD COLUMN IF NOT EXISTS available_at TIMESTAMPT
 
 -- A grouped account window can be queued once even when its anchor changes.
 ALTER TABLE investigation_queue ADD COLUMN IF NOT EXISTS group_id TEXT;
+ALTER TABLE investigation_queue ADD COLUMN IF NOT EXISTS window_hours INTEGER NOT NULL DEFAULT 24;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_investigation_queue_group ON investigation_queue (group_id);
 
 -- Analyst-configured defaults for fixed alert priority templates.
@@ -167,4 +168,16 @@ CREATE TABLE IF NOT EXISTS alert_policy_settings (
 CREATE TABLE IF NOT EXISTS stream_alert_settings (
     id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
     settings JSONB NOT NULL
+);
+
+-- Keep the archive consumer's last successful poll and database write visible to monitoring.
+CREATE TABLE IF NOT EXISTS stream_consumer_status (
+    service_name TEXT PRIMARY KEY,
+    topic TEXT NOT NULL,
+    consumer_group TEXT NOT NULL,
+    last_seen_at TIMESTAMPTZ NOT NULL,
+    last_archived_at TIMESTAMPTZ,
+    last_transaction_id TEXT,
+    last_kafka_partition INTEGER,
+    last_kafka_offset BIGINT
 );

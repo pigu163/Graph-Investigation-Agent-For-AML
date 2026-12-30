@@ -28,7 +28,7 @@ def main():
                         SELECT alert_id, party FROM investigation_queue
                         WHERE status = 'queued' AND available_at <= now() ORDER BY priority DESC, created_at
                         FOR UPDATE SKIP LOCKED LIMIT 1
-                    ) RETURNING alert_id, party
+                    ) RETURNING alert_id, party, window_hours
                 """).fetchone()
                 owner.commit()
                 if row is None:
@@ -37,7 +37,7 @@ def main():
                 try:
                     with db_connect() as conn:
                         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                        case = investigation_case(conn, row["alert_id"], row["party"])
+                        case = investigation_case(conn, row["alert_id"], row["party"], row["window_hours"])
                         owner.execute("""
                             UPDATE investigation_queue SET case_id = %s, updated_at = now()
                             WHERE alert_id = %s AND party = %s
@@ -55,7 +55,7 @@ def main():
                     )
                     status = "queued" if retry else "failed"
                     owner.execute("""
-                        UPDATE investigation_queue SET status = %s, error = %s, updated_at = now(),
+                        UPDATE investigation_queue SET status = %s, error = %s, case_id = NULL, updated_at = now(),
                             available_at = now() + interval '2 seconds'
                         WHERE alert_id = %s AND party = %s
                     """, (status, str(exc.detail), row["alert_id"], row["party"]))

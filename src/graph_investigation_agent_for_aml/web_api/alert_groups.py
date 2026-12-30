@@ -2,12 +2,12 @@
 
 from datetime import datetime, timedelta
 
-
 DEFAULT_POLICIES = {
     "concentration": {"label": "Funds concentration", "priority": "medium", "enabled": True},
     "distribution": {"label": "Funds distribution", "priority": "medium", "enabled": True},
     "gather_scatter": {"label": "Concentration and distribution", "priority": "medium", "enabled": True},
     "high_turnover": {"label": "High-turnover concentration and distribution", "priority": "high", "enabled": True},
+    "large_transaction": {"label": "Large transaction", "priority": "low", "enabled": True},
 }
 
 
@@ -36,12 +36,16 @@ def group_alerts(alerts, policies=None):
             "distribution": {"fan_out", "high_outflow"} <= types,
             "gather_scatter": gathering,
             "high_turnover": gathering and "high_turnover" in types,
+            "large_transaction": "large_transaction" in types,
         }
-        matches = [policies[name] for name, hit in matched.items() if hit and policies[name]["enabled"]]
+        matches = [{"id": name, **policies[name]} for name, hit in matched.items()
+                   if hit and policies[name]["enabled"]]
         rank = {"low": 0, "medium": 1, "high": 2}
         matches.sort(key=lambda policy: rank[policy["priority"]])
         level = matches[-1]["priority"] if matches else "low"
         strategies = [policy["label"] for policy in matches]
+        priority_basis = ([{"label": policy["label"], "priority": policy["priority"]} for policy in matches]
+                          or [{"label": "No configured policy matched", "priority": "low"}])
         # Use the latest event as anchor so investigation includes all earlier crossings.
         anchor = max(evidence, key=lambda item: (item["event_time"], item["detected_at"], item["alert_id"]))
         transaction = anchor["transaction"]
@@ -52,8 +56,9 @@ def group_alerts(alerts, policies=None):
             identity += (key[6],)
         result.append({**anchor, "group_id": "|".join(f"{len(part)}:{part}" for part in identity),
                        "window_start": key[4], "window_end": key[5],
-                       "priority": level, "strategies": strategies, "signals": evidence, "party": party})
+                       "priority": level, "strategies": strategies, "priority_basis": priority_basis,
+                       "signals": evidence, "party": party})
     order = {"high": 0, "medium": 1, "low": 2}
     result.sort(key=lambda group: group["detected_at"], reverse=True)
     result.sort(key=lambda group: order[group["priority"]])
-    return result[:100]
+    return result
