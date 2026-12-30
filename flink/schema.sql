@@ -154,6 +154,7 @@ ALTER TABLE investigation_queue ADD COLUMN IF NOT EXISTS available_at TIMESTAMPT
 
 -- A grouped account window can be queued once even when its anchor changes.
 ALTER TABLE investigation_queue ADD COLUMN IF NOT EXISTS group_id TEXT;
+ALTER TABLE investigation_queue ADD COLUMN IF NOT EXISTS window_hours INTEGER NOT NULL DEFAULT 24;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_investigation_queue_group ON investigation_queue (group_id);
 
 -- Analyst-configured defaults for fixed alert priority templates.

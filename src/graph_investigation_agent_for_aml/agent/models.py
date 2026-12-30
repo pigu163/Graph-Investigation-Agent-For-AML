@@ -1,7 +1,14 @@
 """Validate external investigation requests and model decisions."""
 from typing import Annotated, Literal, Self
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, NaiveDatetime, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    NaiveDatetime,
+    model_validator,
+)
 
 # Account identifiers remain strings: leading zeroes are meaningful.
 NonEmptyText = Annotated[str, Field(min_length=1)]

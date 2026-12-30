@@ -76,13 +76,16 @@ def investigation_case(conn, alert_id, party, window_hours=24):
 
 
 def run_investigation(conn, case, owner=None):
-    owner = owner or reserve_case(case)
+    reserved = owner is not None
+    owner = owner or db_connect()
     try:
         available = owner.execute(
             "SELECT pg_try_advisory_lock(hashtextextended('aml-investigation-capacity', 0)) AS available"
         ).fetchone()["available"]
         if not available:
             raise HTTPException(status_code=429, detail="An investigation is already running; retry when it completes")
+        if not reserved:
+            reserve_case(case, owner)
         owner.execute("UPDATE investigation_cases SET status = 'running', updated_at = now() WHERE case_id = %s",
                       (case["case_id"],))
         owner.commit()
@@ -91,9 +94,9 @@ def run_investigation(conn, case, owner=None):
         owner.close()
 
 
-def reserve_case(case):
+def reserve_case(case, owner=None):
     """Hold a case lock until its investigation finishes or the worker exits."""
-    owner = db_connect()
+    owner = owner or db_connect()
     try:
         owner.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (case["case_id"],))
         owner.execute("""INSERT INTO investigation_cases (case_id, case_data, status)

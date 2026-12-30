@@ -173,6 +173,7 @@ export function LiveAlerts({ mode }: { mode: "alerts" | "investigator" }) {
     setGraph(undefined);
     setGraphError("");
     setTransactionId(null);
+    setTransactionEvidence(undefined);
     setDecision("");
     setNote("");
     setCaseStatus("");
@@ -240,7 +241,7 @@ export function LiveAlerts({ mode }: { mode: "alerts" | "investigator" }) {
       const response = await fetch("/api/backend/investigation-queue", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ alert_id: selected.alert_id, group_id: selected.group_id, party, priority: { high: 10, medium: 5, low: 0 }[selected.priority] }),
+        body: JSON.stringify({ alert_id: selected.alert_id, group_id: selected.group_id, party, window_hours: windowHours, priority: { high: 10, medium: 5, low: 0 }[selected.priority] }),
       });
       const item = await response.json();
       if (!response.ok) throw new Error(item.detail || "Queue unavailable");
@@ -279,8 +280,10 @@ export function LiveAlerts({ mode }: { mode: "alerts" | "investigator" }) {
   }
 
   async function openTransaction(id: string) {
-    const dataset = report?.case.dataset || selected?.source_dataset;
+    const dataset = reviewingAlerts ? selected?.source_dataset : report?.case.dataset;
     if (!dataset) return;
+    setGraphError("");
+    setTransactionEvidence(undefined);
     const response = await fetch(`/api/backend/transactions?dataset=${encodeURIComponent(dataset)}&transaction_id=${encodeURIComponent(id)}`);
     const data = await response.json();
     if (!response.ok) { setGraphError(data.detail || "Transaction evidence unavailable"); return; }
@@ -357,6 +360,8 @@ export function LiveAlerts({ mode }: { mode: "alerts" | "investigator" }) {
     </section>
   );
 
+  const evidence = transactionEvidence && <div className="rounded-xl border border-primary/30 bg-primary/5 p-4 text-sm"><p className="font-medium">Transaction evidence · {transactionEvidence.transaction_id}</p><p className="mt-2">{transactionEvidence.source_bank} / {transactionEvidence.source_account} → {transactionEvidence.destination_bank} / {transactionEvidence.destination_account}</p><p className="mt-1 tabular-nums">Paid {transactionEvidence.amount_paid} {transactionEvidence.payment_currency} · received {transactionEvidence.amount_received} {transactionEvidence.receiving_currency}</p><p className="mt-1 text-xs text-muted-foreground">{transactionEvidence.event_time} · source time</p></div>;
+
   return <div className="space-y-5">
     {reviewingAlerts && <>
     <GlassPanel className="flex flex-wrap items-center gap-x-6 gap-y-2 px-5 py-4 text-sm" aria-live="polite"><span className="flex items-center gap-2"><Activity className="size-4 text-primary" aria-hidden="true" />{connection}</span><span className={archiveStatus === "ready" ? "text-emerald-300" : "text-amber-200"}>Evidence archive: {archiveStatus.replaceAll("_", " ")}{unarchivedAlerts ? ` · ${unarchivedAlerts.toLocaleString()} waiting` : ""}</span><span className="text-muted-foreground">Flink job: {flink === "running" ? "running" : flink === "not_running" ? "not running" : flink === "unavailable" ? "unavailable" : "checking"}</span><span className="text-xs text-muted-foreground">Showing {alerts.length} of {totalAlerts} account windows</span></GlassPanel>
@@ -378,6 +383,8 @@ export function LiveAlerts({ mode }: { mode: "alerts" | "investigator" }) {
       <section className="content-panel min-w-0 p-5" aria-labelledby="details-heading"><h2 id="details-heading" className="text-lg font-medium">Alert evidence</h2>
         {!selected ? <p className="mt-5 text-sm text-muted-foreground">Select an alert to see the transaction and investigation options.</p> : <div className="mt-5 space-y-5"><div className="rounded-2xl border border-white/10 bg-black/15 p-4 text-sm"><p className="font-medium">{selected.priority.toUpperCase()} priority · {selected.strategies.at(-1) || label(selected.alert_type)}</p><p className="mt-2 text-xs text-muted-foreground">Priority basis: {selected.priority_basis.map((item) => `${item.label} (${item.priority})`).join("; ")}. Signal count explains evidence volume, not risk by itself.</p><p className="mt-2 text-xs text-muted-foreground">Rule signals indicate what to review. The window alone does not establish the order or source of funds.</p><details className="mt-3 text-sm"><summary className="cursor-pointer">Rule evidence ({selected.signals.length})</summary><ul className="mt-2 max-h-48 space-y-1 overflow-auto text-xs">{selected.signals.map((signal) => <li key={signal.alert_id}>{label(signal.alert_type)} · observed {signal.observed} · threshold {signal.threshold} · {signal.rule_version} · transaction {signal.transaction_id}</li>)}</ul></details></div><div className="rounded-2xl border border-white/10 bg-black/15 p-4 text-sm"><p className="text-xs text-muted-foreground">Trigger transaction</p><button type="button" className="break-all text-left font-medium text-primary underline" onClick={() => void openTransaction(selected.transaction.transaction_id)}>{selected.transaction.transaction_id}</button><p className="mt-2 text-muted-foreground">{selected.transaction.event_time} · source local time, timezone unknown</p><div className="mt-4 grid gap-3 sm:grid-cols-2"><div><p className="text-xs text-muted-foreground">Sender</p><p className="mt-1 break-all">{selected.transaction.source_bank} / {selected.transaction.source_account}</p></div><div><p className="text-xs text-muted-foreground">Recipient</p><p className="mt-1 break-all">{selected.transaction.destination_bank} / {selected.transaction.destination_account}</p></div></div><p className="mt-4 tabular-nums">Paid {selected.transaction.amount_paid} {selected.transaction.payment_currency} <ArrowRight className="inline size-4" aria-hidden="true" /> received {selected.transaction.amount_received} {selected.transaction.receiving_currency}</p>{selected.window_start && <p className="mt-3 text-xs text-muted-foreground">Event-time window: {sourceTime(selected.window_start)} to {selected.window_end && sourceTime(selected.window_end)}</p>}</div>
           <div><p className="text-sm font-medium">Investigate flagged account</p><p className="mt-1 text-xs leading-5 text-muted-foreground">The trigger stays fixed; widen the source-time window when earlier evidence may matter.</p><label className="mt-3 block max-w-48 text-xs text-muted-foreground">Investigation window<select value={windowHours} onChange={(event) => setWindowHours(Number(event.target.value))} className="mt-1 block w-full rounded bg-slate-800 p-2 text-sm"><option value={24}>24 hours</option><option value={72}>3 days</option><option value={168}>7 days</option><option value={720}>30 days</option></select></label><div className="mt-3 flex flex-wrap gap-2"><Button size="sm" disabled={running || !selected.transaction_available} onClick={() => void investigate(selected.party)}>Run investigation</Button><Button size="sm" variant="outline" disabled={!selected.transaction_available} onClick={() => void enqueue(selected.party)}>Add to queue</Button></div>{queueStatus && <p className="mt-2 text-sm" role="status">{queueStatus}</p>}{!selected.transaction_available && <p className="mt-2 text-xs text-muted-foreground">Waiting for the trigger transaction to be archived; investigation and queue are disabled.</p>}{running && <div className="mt-3 text-sm text-primary" role="status"><p>Running investigation…</p>{progress.length > 0 && <ul className="mt-2 space-y-1 text-xs text-muted-foreground">{progress.map((event, index) => <li key={`${event.action}-${index}`}>{readable(event.action)} · {event.status}</li>)}</ul>}</div>}{error && <p className="mt-3 text-sm text-destructive" role="alert">{error}</p>}</div>
+          {evidence}
+          {graphError && <p className="text-sm text-destructive" role="alert">{graphError}</p>}
           <div><AlertGraph key={selected.alert_id} alert={selected} /><Link className="mt-3 inline-block text-sm text-primary underline" href={`/graph?alert_id=${encodeURIComponent(selected.alert_id)}`}>Open this evidence in Graph explorer</Link></div>
         </div>}
       </section>
@@ -439,7 +446,7 @@ export function LiveAlerts({ mode }: { mode: "alerts" | "investigator" }) {
           {report.stop_reason === "tool_budget_exhausted" && <p className="mt-2 text-amber-200">The tool budget ended the run; unexamined tools: {report.coverage?.unexamined_tools.map(readable).join(", ") || "none reported"}.</p>}
         </div>
         {report.trigger_transaction_id && <p className="text-sm">Trigger evidence: <button type="button" className="font-mono text-primary underline" onClick={() => void openTransaction(report.trigger_transaction_id!)}>{report.trigger_transaction_id}</button> <Link className="ml-2 text-primary underline" href={`/graph?case_id=${encodeURIComponent(caseId || report.case.case_id)}`}>Open graph</Link></p>}
-        {transactionEvidence && <div className="rounded-xl border border-primary/30 bg-primary/5 p-4 text-sm"><p className="font-medium">Transaction evidence · {transactionEvidence.transaction_id}</p><p className="mt-2">{transactionEvidence.source_bank} / {transactionEvidence.source_account} → {transactionEvidence.destination_bank} / {transactionEvidence.destination_account}</p><p className="mt-1 tabular-nums">Paid {transactionEvidence.amount_paid} {transactionEvidence.payment_currency} · received {transactionEvidence.amount_received} {transactionEvidence.receiving_currency}</p><p className="mt-1 text-xs text-muted-foreground">{transactionEvidence.event_time} · source time</p></div>}
+        {!reviewingAlerts && evidence}
         <div>
           <h3 className="text-sm font-semibold">Verified transaction references</h3>
           {report.findings.length ? <ul className="mt-2 space-y-2 text-sm text-muted-foreground">{report.findings.map((finding) => (

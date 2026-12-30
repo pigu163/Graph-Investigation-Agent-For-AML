@@ -3,10 +3,12 @@
 import os
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import psycopg
 import pytest
+from fastapi import HTTPException
 from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -115,3 +117,14 @@ def test_dispatcher_entry_point_persists_case(review_db, monkeypatch):
         assert service.run_investigation(conn, case)["case"] == case
     with review_db() as conn:
         assert conn.execute("SELECT status FROM investigation_cases WHERE case_id = %s", (case["case_id"],)).fetchone()["status"] == "running"
+
+
+def test_dispatcher_does_not_reserve_case_without_capacity(monkeypatch):
+    owner = MagicMock()
+    owner.execute.return_value.fetchone.return_value = {"available": False}
+    monkeypatch.setattr(service, "db_connect", lambda: owner)
+    with pytest.raises(HTTPException) as error:
+        service.run_investigation(None, {"case_id": str(uuid4())})
+    assert error.value.status_code == 429
+    assert owner.execute.call_count == 1
+    owner.close.assert_called_once()

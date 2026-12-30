@@ -2,7 +2,6 @@
 
 from datetime import datetime, timedelta
 
-
 DEFAULT_POLICIES = {
     "concentration": {"label": "Funds concentration", "priority": "medium", "enabled": True},
     "distribution": {"label": "Funds distribution", "priority": "medium", "enabled": True},
