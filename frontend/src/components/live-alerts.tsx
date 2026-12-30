@@ -8,6 +8,7 @@ import type { ComponentProps } from "react";
 import { Activity, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { GlassPanel } from "@/components/glass-panel";
+import { HypothesisBatches } from "@/components/hypothesis-batches";
 
 type Transaction = {
   transaction_id: string; source_bank: string; source_account: string;
@@ -28,11 +29,12 @@ type Policy = { label: string; enabled: boolean; priority: "low" | "medium" | "h
 type Report = {
   case: { case_id: string; dataset: string; bank: string; account: string; start: string; end: string; selected_party?: string };
   stop_reason: string; conclusion: string; run_status?: string; trigger_transaction_id?: string; summary: string; limitations: string[]; next_steps: string[]; coverage?: { status: string; unexamined_tools: string[] };
-  hypotheses: { hypothesis: string; status: string }[];
-  events: { action: string; status: string; time: string; error?: string }[];
-  findings: { tool: string; verified_transaction_ids: string[] }[];
+  hypotheses: { id?: string; hypothesis: string; status: string; batch?: number; stop_reason?: string; evidence_refs?: number[]; assessment?: string }[];
+  batches?: { batch: number; hypotheses: { hypothesis_id: string; status: string; stop_reason: string; questions: string[]; evidence_refs: number[]; tool_output_refs?: number[] }[] }[];
+  events: { action: string; status: string; time: string; error?: string; batch?: number; hypothesis_id?: string }[];
+  findings: { tool: string; verified_transaction_ids: string[]; batch?: number; hypothesis_id?: string; evidence_index?: number }[];
   evidence: unknown[]; validation_errors: unknown[];
-  model: { requests: number; model_id: string };
+  model: { requests: number; model_id: string; provider?: string };
 };
 
 const readable = (value: string) => value.replaceAll("_", " ");
@@ -124,7 +126,7 @@ export function LiveAlerts({ mode }: { mode: "alerts" | "investigator" }) {
   const [cases, setCases] = useState<{case_id: string; case_data: {bank: string; account: string}; status: string}[]>([]);
   const [caseId, setCaseId] = useState<string>();
   const [caseStatus, setCaseStatus] = useState("");
-  const [progress, setProgress] = useState<{ action: string; status: string; time: string; error?: string }[]>([]);
+  const [progress, setProgress] = useState<{ action: string; status: string; time: string; error?: string; batch?: number; hypothesis_id?: string }[]>([]);
   const [decision, setDecision] = useState("");
   const [note, setNote] = useState("");
   const [graph, setGraph] = useState<ComponentProps<typeof CaseGraph>["snapshot"]>();
@@ -379,7 +381,7 @@ export function LiveAlerts({ mode }: { mode: "alerts" | "investigator" }) {
               value={request[field]} onChange={(event) => setRequest({...request, [field]: event.target.value})} />
           </label>)}
         <div className="sm:col-span-2"><Button disabled={running} type="submit">{running ? "Investigating…" : "Run investigation"}</Button></div>
-        {running && <div role="status"><p>Investigation running…</p>{progress.length > 0 && <ul className="mt-2 space-y-1 text-xs text-muted-foreground">{progress.map((event, index) => <li key={`${event.action}-${index}`}>{readable(event.action)} · {event.status}{event.error && ` (${event.error})`}</li>)}</ul>}</div>}
+        {running && <div role="status"><p>Investigation running…</p>{progress.length > 0 && <ul className="mt-2 space-y-1 text-xs text-muted-foreground">{progress.map((event, index) => <li key={`${event.action}-${index}`}>{readable(event.action)}{event.batch && ` · batch ${event.batch} / ${event.hypothesis_id}`} · {event.status}{event.error && ` (${event.error})`}</li>)}</ul>}</div>}
         {error && <p role="alert" className="text-destructive">{error}</p>}
       </form>
     </section>
@@ -405,7 +407,7 @@ export function LiveAlerts({ mode }: { mode: "alerts" | "investigator" }) {
       </section>
       <section className="content-panel min-w-0 p-5" aria-labelledby="details-heading"><h2 id="details-heading" className="text-lg font-medium">Alert evidence</h2>
         {!selected ? <p className="mt-5 text-sm text-muted-foreground">Select an alert to see the transaction and investigation options.</p> : <div className="mt-5 space-y-5"><div className="rounded-2xl border border-white/10 bg-black/15 p-4 text-sm"><p className="font-medium">{selected.priority.toUpperCase()} priority · {selected.strategies.at(-1) || label(selected.alert_type)}</p><p className="mt-2 text-xs text-muted-foreground">Priority basis: {selected.priority_basis.map((item) => `${item.label} (${item.priority})`).join("; ")}. Signal count explains evidence volume, not risk by itself.</p><p className="mt-2 text-xs text-muted-foreground">Rule signals indicate what to review. The window alone does not establish the order or source of funds.</p><details className="mt-3 text-sm"><summary className="cursor-pointer">Rule evidence ({selected.signals.length})</summary><ul className="mt-2 max-h-48 space-y-1 overflow-auto text-xs">{selected.signals.map((signal) => <li key={signal.alert_id}>{label(signal.alert_type)} · observed {signal.observed} · threshold {signal.threshold} · {signal.rule_version} · transaction {signal.transaction_id}</li>)}</ul></details></div><div className="rounded-2xl border border-white/10 bg-black/15 p-4 text-sm"><p className="text-xs text-muted-foreground">Trigger transaction</p><AlertTransaction key={`${selected.group_id}:${selected.alert_id}`} alert={selected} /><p className="mt-2 text-muted-foreground">{selected.transaction.event_time} · source local time, timezone unknown</p><div className="mt-4 grid gap-3 sm:grid-cols-2"><div><p className="text-xs text-muted-foreground">Sender</p><p className="mt-1 break-all">{selected.transaction.source_bank} / {selected.transaction.source_account}</p></div><div><p className="text-xs text-muted-foreground">Recipient</p><p className="mt-1 break-all">{selected.transaction.destination_bank} / {selected.transaction.destination_account}</p></div></div><p className="mt-4 tabular-nums">Paid {selected.transaction.amount_paid} {selected.transaction.payment_currency} <ArrowRight className="inline size-4" aria-hidden="true" /> received {selected.transaction.amount_received} {selected.transaction.receiving_currency}</p>{selected.window_start && <p className="mt-3 text-xs text-muted-foreground">Event-time window: {sourceTime(selected.window_start)} to {selected.window_end && sourceTime(selected.window_end)}</p>}</div>
-          <div><p className="text-sm font-medium">Investigate flagged account</p><p className="mt-1 text-xs leading-5 text-muted-foreground">The trigger stays fixed; widen the source-time window when earlier evidence may matter.</p><label className="mt-3 block max-w-48 text-xs text-muted-foreground">Investigation window<select value={windowHours} onChange={(event) => setWindowHours(Number(event.target.value))} className="mt-1 block w-full rounded bg-slate-800 p-2 text-sm"><option value={24}>24 hours</option><option value={72}>3 days</option><option value={168}>7 days</option><option value={720}>30 days</option></select></label><div className="mt-3 flex flex-wrap gap-2"><Button size="sm" disabled={running || !selected.transaction_available} onClick={() => void investigate(selected.party)}>Run investigation</Button><Button size="sm" variant="outline" disabled={!selected.transaction_available} onClick={() => void enqueue(selected.party)}>Add to queue</Button></div>{queueStatus && <p className="mt-2 text-sm" role="status">{queueStatus}</p>}{!selected.transaction_available && <p className="mt-2 text-xs text-muted-foreground">Waiting for the trigger transaction to be archived; investigation and queue are disabled.</p>}{running && <div className="mt-3 text-sm text-primary" role="status"><p>Running investigation…</p>{progress.length > 0 && <ul className="mt-2 space-y-1 text-xs text-muted-foreground">{progress.map((event, index) => <li key={`${event.action}-${index}`}>{readable(event.action)} · {event.status}</li>)}</ul>}</div>}{error && <p className="mt-3 text-sm text-destructive" role="alert">{error}</p>}</div>
+          <div><p className="text-sm font-medium">Investigate flagged account</p><p className="mt-1 text-xs leading-5 text-muted-foreground">The trigger stays fixed; widen the source-time window when earlier evidence may matter.</p><label className="mt-3 block max-w-48 text-xs text-muted-foreground">Investigation window<select value={windowHours} onChange={(event) => setWindowHours(Number(event.target.value))} className="mt-1 block w-full rounded bg-slate-800 p-2 text-sm"><option value={24}>24 hours</option><option value={72}>3 days</option><option value={168}>7 days</option><option value={720}>30 days</option></select></label><div className="mt-3 flex flex-wrap gap-2"><Button size="sm" disabled={running || !selected.transaction_available} onClick={() => void investigate(selected.party)}>Run investigation</Button><Button size="sm" variant="outline" disabled={!selected.transaction_available} onClick={() => void enqueue(selected.party)}>Add to queue</Button></div>{queueStatus && <p className="mt-2 text-sm" role="status">{queueStatus}</p>}{!selected.transaction_available && <p className="mt-2 text-xs text-muted-foreground">Waiting for the trigger transaction to be archived; investigation and queue are disabled.</p>}{running && <div className="mt-3 text-sm text-primary" role="status"><p>Running investigation…</p>{progress.length > 0 && <ul className="mt-2 space-y-1 text-xs text-muted-foreground">{progress.map((event, index) => <li key={`${event.action}-${index}`}>{readable(event.action)}{event.batch && ` · batch ${event.batch} / ${event.hypothesis_id}`} · {event.status}</li>)}</ul>}</div>}{error && <p className="mt-3 text-sm text-destructive" role="alert">{error}</p>}</div>
           <div><AlertGraph key={selected.alert_id} alert={selected} /><Link className="mt-3 inline-block text-sm text-primary underline" href={`/graph?alert_id=${encodeURIComponent(selected.alert_id)}`}>Open this evidence in Graph explorer</Link></div>
         </div>}
       </section>
@@ -463,6 +465,7 @@ export function LiveAlerts({ mode }: { mode: "alerts" | "investigator" }) {
         <div className="rounded-xl border border-white/10 bg-black/15 p-4 text-sm">
           <div className="grid gap-3 sm:grid-cols-3"><div><p className="text-xs text-muted-foreground">Run status</p><p className="mt-1 font-semibold capitalize">{readable(report.run_status || "completed")}</p></div><div><p className="text-xs text-muted-foreground">Investigation conclusion</p><p className="mt-1 font-semibold capitalize">{readable(report.conclusion)}</p></div><div><p className="text-xs text-muted-foreground">Data coverage</p><p className="mt-1 font-semibold capitalize">{readable(report.coverage?.status || "partial")}</p></div></div>
           <p className="mt-3 text-muted-foreground">Stop reason: {readable(report.stop_reason)} · {report.model.requests} model {report.model.requests === 1 ? "request" : "requests"}</p>
+          {report.model.provider === "scripted" && <p className="mt-2 text-amber-200">Offline scripted investigation · no AI model was called.</p>}
           <p className="mt-3 leading-6">{report.summary.replace(/([.!?]):\s+(supported|proposed|rejected|inconclusive)\./gi, " — $2.")}</p>
           {report.stop_reason === "tool_budget_exhausted" && <p className="mt-2 text-amber-200">The tool budget ended the run; unexamined tools: {report.coverage?.unexamined_tools.map(readable).join(", ") || "none reported"}.</p>}
         </div>
@@ -471,9 +474,9 @@ export function LiveAlerts({ mode }: { mode: "alerts" | "investigator" }) {
         <div>
           <h3 className="text-sm font-semibold">Verified transaction references</h3>
           {report.findings.length ? <ul className="mt-2 space-y-2 text-sm text-muted-foreground">{report.findings.map((finding) => (
-            <li key={finding.tool}>
+            <li key={`${finding.tool}-${finding.batch ?? "legacy"}-${finding.hypothesis_id ?? ""}-${finding.evidence_index ?? ""}`}>
               <details className="rounded-lg border border-white/10 p-3">
-                <summary className="cursor-pointer">{readable(finding.tool)} · {finding.verified_transaction_ids.length} transactions</summary>
+                <summary className="cursor-pointer">{readable(finding.tool)}{finding.batch && ` · batch ${finding.batch} / ${finding.hypothesis_id}`} · {finding.verified_transaction_ids.length} transactions</summary>
                 <div className="mt-2 flex max-h-40 flex-wrap gap-2 overflow-auto">{finding.verified_transaction_ids.map((id) => <Button key={id} size="sm" variant="outline" onClick={() => void showTransaction(id, report.case.dataset)}>{id}</Button>)}</div>
               </details>
             </li>
@@ -484,15 +487,15 @@ export function LiveAlerts({ mode }: { mode: "alerts" | "investigator" }) {
         <div className="grid items-start gap-3 md:grid-cols-2">
           <details className="rounded-lg border border-white/10 p-3 text-sm">
             <summary className="cursor-pointer font-medium">Hypotheses ({report.hypotheses.length})</summary>
-            <ul className="mt-3 space-y-2 text-muted-foreground">{report.hypotheses.map((h) => <li key={h.hypothesis}><strong className="capitalize">{readable(h.status)}</strong> · {h.hypothesis}</li>)}</ul>
+            <HypothesisBatches hypotheses={report.hypotheses} batches={report.batches} />
           </details>
           <details className="rounded-lg border border-white/10 p-3 text-sm">
             <summary className="cursor-pointer font-medium">Tool activity ({report.events.length})</summary>
-            <ul className="mt-3 space-y-2 text-muted-foreground">{report.events.map((event, index) => <li key={`${event.action}-${index}`}>{readable(event.action)} · {event.status}{event.error && ` (${event.error})`}</li>)}</ul>
+            <ul className="mt-3 space-y-2 text-muted-foreground">{report.events.map((event, index) => <li key={`${event.action}-${index}`}>{readable(event.action)}{event.batch && ` · batch ${event.batch} / ${event.hypothesis_id}`} · {event.status}{event.error && ` (${event.error})`}</li>)}</ul>
           </details>
         </div>
         {report.next_steps.length > 0 && <div><h3 className="text-sm font-semibold">Next steps</h3><ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-muted-foreground">{report.next_steps.map((step) => <li key={step}>{step}</li>)}</ul></div>}
-        <details className="text-sm"><summary className="cursor-pointer font-medium">Evidence and limitations</summary><p className="mt-2 text-muted-foreground">{report.limitations.join(" ")} {report.validation_errors.length > 0 && `${report.validation_errors.length} evidence validation errors.`}</p><pre className="mt-3 max-h-72 overflow-auto rounded-xl bg-black/25 p-4 text-xs">{JSON.stringify(report.evidence, null, 2)}</pre></details>
+        <details className="text-sm" open><summary className="cursor-pointer font-medium">Evidence and limitations</summary><p className="mt-2 text-muted-foreground">{report.limitations.join(" ")} {report.validation_errors.length > 0 && `${report.validation_errors.length} evidence validation errors.`}</p><div className="mt-3 space-y-2">{report.evidence.map((item, index) => <details id={`case-evidence-${index}`} key={index} className="scroll-mt-6 rounded-xl border border-white/10 p-3"><summary className="cursor-pointer">Evidence #{index}{typeof item === "object" && item && "tool" in item ? ` · ${String(item.tool)}` : ""}</summary><pre className="mt-2 max-h-72 overflow-auto rounded-xl bg-black/25 p-4 text-xs">{JSON.stringify(item, null, 2)}</pre></details>)}</div></details>
       </section>
     )}
       {caseId && <div className="content-panel space-y-3 p-5">

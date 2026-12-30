@@ -2,20 +2,22 @@
 
 import json
 import os
+import threading
 import urllib.request
 from pathlib import Path
 
 from .errors import ModelBudgetExceeded
 
 
-def normalize_model_payload(payload):
+def normalize_model_payload(payload, max_hypotheses=3):
     """Normalize supported provider response fields into a decision dictionary.
 
     Args:
         payload: JSON object returned by the model.
+        max_hypotheses: Maximum number of returned hypothesis updates.
 
     Returns:
-        A dictionary containing action, purpose, and up to three hypotheses.
+        A dictionary containing action, purpose, and the bounded hypotheses.
 
     Raises:
         TypeError: If payload is not a dictionary.
@@ -72,8 +74,9 @@ def normalize_model_payload(payload):
             "alternatives": text_list(item.get("alternatives", [])),
             "status": status,
             "evidence_refs": int_list(item.get("evidence_refs", [])),
+            "assessment": item.get("assessment", "") if isinstance(item.get("assessment", ""), str) else "",
         })
-    return {"action": action, "purpose": str(purpose), "hypotheses": hypotheses[:3]}
+    return {"action": action, "purpose": str(purpose), "hypotheses": hypotheses[:max_hypotheses]}
 
 
 def load_key(name="DS_key"):
@@ -129,11 +132,15 @@ def model_decision(key, max_calls=3, model=None):
         raise ValueError("Model ID must not be empty")
     url = "https://api.deepseek.com/chat/completions"
     calls = 0
+    lock = threading.Lock()
     def decide(system_prompt, context):
         nonlocal calls
         # Limit requests, including unsuccessful attempts, before contacting the provider.
-        if calls >= max_calls:
-            raise ModelBudgetExceeded("Model request limit reached")
+        with lock:
+            if calls >= max_calls:
+                raise ModelBudgetExceeded("Model request limit reached")
+            calls += 1
+            decide.calls = calls
         # Keep the full evidence in state and the report; send bounded summaries
         # to the model so a large subgraph cannot exhaust its context window.
         summarized = []
@@ -153,16 +160,15 @@ def model_decision(key, max_calls=3, model=None):
                            "thinking": {"type": "disabled"}}).encode()
         request = urllib.request.Request(url, data=body,
                                         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-        calls += 1
-        decide.calls = calls
         # A single request may not consume more than the remaining case budget.
         request_timeout = min(30, max(0.001, context.get("remaining_seconds", 30)))
         with urllib.request.urlopen(request, timeout=request_timeout) as response:
             data = json.load(response)
         usage = data.get("usage", {})
-        for key_name in ("prompt_tokens", "completion_tokens"):
-            if isinstance(usage.get(key_name), int):
-                decide.usage[key_name] += usage[key_name]
+        with lock:
+            for key_name in ("prompt_tokens", "completion_tokens"):
+                if isinstance(usage.get(key_name), int):
+                    decide.usage[key_name] += usage[key_name]
         content = data["choices"][0]["message"]["content"]
         try:
             payload = json.loads(content)
@@ -172,7 +178,7 @@ def model_decision(key, max_calls=3, model=None):
             if start < 0 or end <= start:
                 raise
             payload = json.loads(content[start:end + 1])
-        return normalize_model_payload(payload)
+        return normalize_model_payload(payload, context.get("max_hypotheses", 3))
     decide.model = model
     decide.calls = 0
     decide.usage = {"prompt_tokens": 0, "completion_tokens": 0}

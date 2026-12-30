@@ -52,7 +52,7 @@ class ModelDecision(BaseModel):
     Attributes:
         action: Nonempty action name; the planner checks availability.
         purpose: Short explanation of the action.
-        hypotheses: Up to three hypothesis updates.
+        hypotheses: Up to ten hypothesis updates; the graph applies its own limit.
 
     Example:
         >>> ModelDecision(action="finish", purpose="Evidence reviewed").action
@@ -62,7 +62,7 @@ class ModelDecision(BaseModel):
 
     action: NonEmptyText
     purpose: Annotated[str, Field(min_length=1, max_length=500)]
-    hypotheses: list["HypothesisDecision"] = Field(default_factory=list, max_length=3)
+    hypotheses: list["HypothesisDecision"] = Field(default_factory=list, max_length=10)
 
 
 class HypothesisDecision(BaseModel):
@@ -77,6 +77,7 @@ class HypothesisDecision(BaseModel):
         alternatives: Other explanations to consider.
         status: Current investigation status.
         evidence_refs: Indexes into the case evidence list.
+        assessment: Brief model interpretation of the referenced evidence.
 
     Example:
         >>> HypothesisDecision(id="h1", claim="Routine settlement", kind="benign").status
@@ -92,3 +93,4 @@ class HypothesisDecision(BaseModel):
     alternatives: list[NonEmptyText] = Field(default_factory=list, max_length=3)
     status: Literal["proposed", "investigating", "supported", "rejected", "inconclusive", "unverifiable"] = "proposed"
     evidence_refs: list[int] = Field(default_factory=list, max_length=10)
+    assessment: Annotated[str, Field(max_length=1000)] = ""

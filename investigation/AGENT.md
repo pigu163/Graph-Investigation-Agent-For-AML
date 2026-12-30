@@ -1,4 +1,4 @@
-# 单 Agent 按需调查（开发版）
+# 分批假设调查 Agent（开发版）
 
 这个版本从 PostgreSQL 的 `transactions` 表读取已存储的交易。Kafka 和 Flink 可以停止，PostgreSQL 必须运行并包含数据。它使用 LangGraph 编排调查，当前不是完整的自动化案件系统。
 
@@ -8,6 +8,8 @@
 2. 真实模型运行时在项目根目录的 `.env` 中配置 `DS_key`；文件已经被 Git 忽略。不要把密钥写入代码或命令行。离线管线检查可以加 `--scripted`，它不会调用模型服务。
 3. 设置 PostgreSQL 标准环境变量 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER`、`PGPASSWORD`。请使用包含需要调查的交易的数据库。
 4. 使用实际存在的 dataset、bank、account 和时间范围。IBM 数据源的事件时间没有时区，因此传入不含时区的时间；范围是左闭右开 `[start, end)`。
+
+仅用于开发验收时，可以显式设置 `AML_AGENT_SCRIPTED=1`，让 API 和 dispatcher 使用离线脚本决策；报告和前端会标明没有调用 AI 模型。默认不会启用，也不会在模型请求失败时自动切换。
 
 ```bash
 .venv/bin/python -m graph_investigation_agent_for_aml.agent.cli \
@@ -25,16 +27,17 @@
 
 ## LangGraph 如何运行
 
-`agent/state/` 将共享状态拆成 case、reasoning、exploration、evidence 和 control 五组；`agent/state.py` 保留兼容导入。`agent/agents/` 保存调查提示、假设合并和离线脚本决策适配器。`agent/nodes/` 分别保存 plan、tool 和 report 节点。模型可以提出最多三条竞争假设，系统始终保留 benign 或 data-limit 假设。报告只接受已有证据索引，并将告警触发交易纳入复核集合。
+调查先读取账户概况和交易明细，并在该只读事务上导出 PostgreSQL 快照。模型结合告警 signal 或用户问题和基础证据，提出一批不同的假设；signal 是初步线索，不是犯罪结论。
 
-`agent/graph.py` 创建三个节点：
+每批最多 3 个假设，默认最多同时调查 2 个。LangGraph `Send()` 为每个假设启动独立的 `plan → tool → plan` 流程：它只接收案件信息、基础证据和自己的假设与工具结果，不读取同批其他假设的中间判断。每个流程使用独立数据库连接并导入同一快照。工具输出和假设引用在每个流程内校验后，再合并到报告；证据保留批次和假设编号。
 
-1. `plan` 先要求程序取得账户概况和交易明细，然后把已有结果和允许调用的工具交给模型选择下一步。
-2. `tool` 使用目标账户和时间范围执行预定义函数，把真实结果和状态放回共享状态。图扩展、查询条数及数据库语句均有限制。
-3. 条件边判断继续调用工具还是进入 `report`。工具执行后返回 `plan`，形成循环；到达工具、模型或时间预算，或者发生模型错误时停止。
-4. `report` 原样保存工具产生的证据和实际动作，并核对图分析结果中的交易 ID、时间、方向和金额字段是否与扩图结果一致；对于快速转出和双向交易，还重新计算交易对的时间差及金额比较；不一致的发现不会进入通过校验的发现列表。它还会列出未执行的关键分析。模型生成的工具调用目的属于调查意图，不是已经验证的事实。
+一批结束后，规划节点查看已完成的假设、可用工具证据及其限制，决定是否提出下一批。此前的假设状态是模型解释，不是验证过的事实；没有不同的新假设时可提前结束。报告记录每个假设的状态、调查问题、工具结果、证据引用和停止原因。
 
-完整的工具输出不会被模型的摘要替换。报告中的金额、交易和路径直接来自分析工具；图分析本身不证明同一笔资金移动或犯罪事实。具体工具语义见本目录的 README。
+默认最多 3 批、每批 3 个假设、每个假设 3 次工具调用，整个案件最多 15 次工具、20 次模型请求和 120 秒。工具预算包括开始时的两次基础查询。CLI 可通过 `--max-batches`、`--max-hypotheses`、`--max-hypothesis-tools`、`--max-concurrency`、`--max-tools`、`--max-model-calls` 和 `--timeout` 调整。达到预算会保留部分报告，未完成不表示没有风险。
+
+API 和 dispatcher 使用对应的环境变量 `AML_AGENT_MAX_BATCHES`、`AML_AGENT_MAX_HYPOTHESES`、`AML_AGENT_MAX_HYPOTHESIS_TOOLS`、`AML_AGENT_MAX_CONCURRENCY`、`AML_AGENT_MAX_TOOLS`、`AML_AGENT_MAX_MODEL_CALLS` 和 `AML_AGENT_TIMEOUT`。默认值与 CLI 一致。
+
+模型状态和简短证据解释由模型给出，程序检查引用是否有效，并校验图分析结果中的交易字段和部分时间、金额比较；无有效引用或状态被校验降级时，不保留该解释。这不等于证明模型解释正确，调查结果仍需分析员判断。
 
 ## 当前限制
 
