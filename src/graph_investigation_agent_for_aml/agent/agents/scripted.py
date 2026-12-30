@@ -17,6 +17,24 @@ def scripted_decision(_system_prompt, context):
         >>> scripted_decision("", {"available_actions": ["finish"]})["action"]
         'finish'
     """
+    if context.get("phase") == "batch":
+        if context["batch"] > 1:
+            return {"action": "finish", "purpose": "No additional scripted hypotheses.", "hypotheses": []}
+        return {"action": "investigate", "purpose": "Test alternative explanations.", "hypotheses": [
+            {"id": "rapid", "claim": "Incoming value is moved onward soon after receipt.", "kind": "suspicious"},
+            dict(BENIGN_HYPOTHESIS),
+        ][:context["max_hypotheses"]]}
+    if context.get("phase") == "hypothesis":
+        hypothesis = dict(context["hypothesis"])
+        preferred = (("compare_account_history", "get_counterparties") if hypothesis["kind"] == "benign"
+                     else ("expand_transaction_graph", "detect_fan_in", "detect_rapid_pass_through"))
+        action = next((name for name in preferred if name in context["available_actions"]), "finish")
+        hypothesis["status"] = "inconclusive" if action == "finish" else "investigating"
+        hypothesis["assessment"] = "Offline scripted mode does not infer a conclusion from the evidence."
+        if context["events"]:
+            hypothesis["evidence_refs"] = [len(context["evidence"]) - 1]
+        return {"action": action, "purpose": "Examine this hypothesis using the available evidence.",
+                "hypotheses": [hypothesis]}
     preferred = ("expand_transaction_graph", "detect_fan_in", "detect_fan_out",
                  "detect_rapid_pass_through", "detect_cycles")
     action = next((name for name in preferred if name in context["available_actions"]), "finish")

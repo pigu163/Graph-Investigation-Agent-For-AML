@@ -34,7 +34,10 @@ def report_exit_code(report):
     if (report["stop_reason"].startswith("model_error:") or report["validation_errors"]
             or any(event["status"] == "failed" for event in report["events"])):
         return 1
-    if report["stop_reason"] != "agent_finished":
+    worker_stops = [item["stop_reason"] for batch in report.get("batches", []) for item in batch["hypotheses"]]
+    if any(reason.startswith(("model_error:", "tool_error:")) for reason in worker_stops):
+        return 1
+    if report["stop_reason"] != "agent_finished" or any(reason != "agent_finished" for reason in worker_stops):
         return 2
     return 0
 
@@ -57,8 +60,12 @@ def main():
     parser.add_argument("--question", required=True)
     parser.add_argument("--transaction-id", help="Optional alert transaction to carry into the analyst review set")
     parser.add_argument("--as-of", help="Only include records stored by this timezone-aware timestamp")
-    parser.add_argument("--max-tools", type=int, default=8)
+    parser.add_argument("--max-tools", type=int, default=15)
     parser.add_argument("--timeout", type=int, default=120)
+    parser.add_argument("--max-batches", type=int, default=3)
+    parser.add_argument("--max-hypotheses", type=int, default=3)
+    parser.add_argument("--max-hypothesis-tools", type=int, default=3)
+    parser.add_argument("--max-concurrency", type=int, default=2)
     parser.add_argument("--max-model-calls", type=int, default=20, help="Maximum model requests, up to 20")
     parser.add_argument("--model", help="Explicit model ID; check provider pricing before use")
     parser.add_argument("--scripted", action="store_true",
@@ -85,8 +92,11 @@ def main():
                   else model_decision(load_key(), max_calls=args.max_model_calls, model=args.model))
         started = time.monotonic()
         result = build_graph(connection, decide, max_tools=args.max_tools,
-                             timeout_seconds=args.timeout).invoke({"case": case, "evidence": [], "events": [], "graph_data": None},
-                                                                   {"recursion_limit": 2 * args.max_tools + 5})
+                             timeout_seconds=args.timeout, max_batches=args.max_batches,
+                             max_hypotheses=args.max_hypotheses, max_hypothesis_tools=args.max_hypothesis_tools,
+                             max_concurrency=args.max_concurrency).invoke(
+                                 {"case": case, "evidence": [], "events": []},
+                                 {"recursion_limit": 4 * args.max_batches + 8})
         elapsed = time.monotonic() - started
         if args.compare_baseline:
             baseline, baseline_elapsed = run_baseline(connection, case, max_tools=args.max_tools, timeout_seconds=args.timeout)

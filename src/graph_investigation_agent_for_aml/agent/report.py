@@ -120,9 +120,12 @@ def build_report(state):
             status = "inconclusive"
         if status == "rejected" and incomplete_negatives.intersection(refs):
             status = "inconclusive"
+        requested_refs = item.get("evidence_refs", [])
+        assessment = (item.get("assessment", "") if refs and all(ref in refs for ref in requested_refs)
+                      and status == item.get("status", "proposed") else "")
         hypotheses.append({**item, "hypothesis": item.get("claim", item.get("hypothesis", "")),
                            "status": status, "evidence_refs": refs,
-                           "evidence_index": refs[0] if refs else None})
+                           "evidence_index": refs[0] if refs else None, "assessment": assessment})
     if not hypotheses:
         for tool, label in (("detect_fan_in", "Concentrated incoming transfers"),
                             ("detect_rapid_pass_through", "Rapid onward transfers")):

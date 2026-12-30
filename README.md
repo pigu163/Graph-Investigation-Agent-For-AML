@@ -75,11 +75,9 @@ The diagram includes planned components as well as the current implementation.
 
 [![InvestigationState fields, node reads and writes, and conditional routing between plan, tool and report](image/aml-agent-architecture.svg)](image/aml-agent-architecture.svg)
 
-The agent uses each finding to decide what to check next. For example, if many accounts send funds to one recipient, the planner can check how quickly that recipient sends funds onward and consider routine settlement as an alternative explanation.
+The diagram above illustrates the earlier sequential investigation loop. The current workflow obtains an account baseline, proposes bounded batches of hypotheses, and investigates the hypotheses in a batch concurrently with separate state and database connections sharing one read-only snapshot. Each hypothesis has its own tool loop, evidence, stop reason and budget. After a batch, the planner can propose a further batch from validated findings; the final report retains hypothesis and batch provenance.
 
-- **State** — Each node updates part of `InvestigationState`, keeping the case scope, hypotheses, tool results and execution history together.
-- **Nodes** — `plan` starts with the account profile and transaction history. It then selects a registered analysis or stops. `tool` runs the selected query or graph algorithm. `report` checks transaction references against the local graph and records limitations.
-- **Edges** — `START → plan` begins the case. The `plan → tool → plan` loop lets new evidence guide the next decision. When `next_action == "finish"`, including when a budget expires, the graph follows `plan → report → END`. An empty result from a truncated search remains inconclusive.
+The default limits are three batches, three hypotheses per batch, three tool calls per hypothesis, two concurrent hypotheses, 15 tool calls and 20 model requests per case, and a 120-second time budget. Limits are configurable through the CLI. The [Agent guide](investigation/AGENT.md) describes the workflow and its limitations.
 
 ## Layout
 

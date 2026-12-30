@@ -1,5 +1,6 @@
 """Build investigation cases and run them under the case budget."""
 
+import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import uuid4
@@ -8,6 +9,7 @@ from fastapi import HTTPException
 from fastapi.encoders import jsonable_encoder
 from psycopg.types.json import Jsonb
 
+from ..agent.agents.scripted import scripted_decision
 from ..agent.cli import load_key, model_decision, report_exit_code
 from ..agent.graph import build_graph
 from ..agent.models import InvestigationRequest
@@ -70,7 +72,9 @@ def investigation_case(conn, alert_id, party, window_hours=24):
                          (alert["source_dataset"], alert["transaction_id"])).fetchone()
     if score is not None:
         score["limitation"] = SCORE_LIMITATION
-    return {**request.model_dump(mode="json"), "case_id": str(uuid4()), "trigger": "manual_alert",
+    signal = {key: alert.get(key) for key in ("alert_type", "rule_version", "observed", "threshold",
+                                             "currency", "event_time", "window_start", "window_end", "bank_id", "account_id")}
+    return {**request.model_dump(mode="json"), "case_id": str(uuid4()), "trigger": "manual_alert", "signal": signal,
             "alert_id": alert_id, "transaction_id": alert["transaction_id"],
             "score": jsonable_encoder(score), "selected_party": party, "created_at": datetime.now(UTC).isoformat()}
 
@@ -134,17 +138,32 @@ def execute_investigation(conn, case):
                            (Jsonb([event]), case["case_id"]))
 
     try:
-        try:
-            decide = model_decision(load_key(), max_calls=20)
-        except ValueError as exc:
-            raise HTTPException(status_code=503, detail="Investigation model is not configured") from exc
-        result = build_graph(conn, decide, max_tools=8, timeout_seconds=120, event_sink=record_event).invoke(
-            {"case": case, "evidence": [], "events": [], "graph_data": None}, {"recursion_limit": 21})
+        scripted = os.getenv("AML_AGENT_SCRIPTED") == "1"
+        max_tools = int(os.getenv("AML_AGENT_MAX_TOOLS", "15"))
+        max_batches = int(os.getenv("AML_AGENT_MAX_BATCHES", "3"))
+        max_hypotheses = int(os.getenv("AML_AGENT_MAX_HYPOTHESES", "3"))
+        max_hypothesis_tools = int(os.getenv("AML_AGENT_MAX_HYPOTHESIS_TOOLS", "3"))
+        max_concurrency = int(os.getenv("AML_AGENT_MAX_CONCURRENCY", "2"))
+        timeout = int(os.getenv("AML_AGENT_TIMEOUT", "120"))
+        max_model_calls = int(os.getenv("AML_AGENT_MAX_MODEL_CALLS", "20"))
+        if scripted:
+            decide = scripted_decision
+        else:
+            try:
+                decide = model_decision(load_key(), max_calls=max_model_calls)
+            except ValueError as exc:
+                raise HTTPException(status_code=503, detail="Investigation model is not configured") from exc
+        result = build_graph(conn, decide, max_tools=max_tools, timeout_seconds=timeout, event_sink=record_event,
+                             max_batches=max_batches, max_hypotheses=max_hypotheses,
+                             max_hypothesis_tools=max_hypothesis_tools, max_concurrency=max_concurrency).invoke(
+            {"case": case, "evidence": [], "events": []}, {"recursion_limit": 4 * max_batches + 8})
         report = result["report"]
         if case.get("score") is not None:
             report["limitations"].append(SCORE_LIMITATION)
-        report["model"] = {"provider": "deepseek", "model_id": decide.model,
-                           "requests": decide.calls, "usage": decide.usage}
+        report["model"] = ({"provider": "scripted", "model_id": "offline", "requests": 0,
+                            "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
+                           if scripted else {"provider": "deepseek", "model_id": decide.model,
+                                             "requests": decide.calls, "usage": decide.usage})
         report = jsonable_encoder(report)
         status = "completed" if report_exit_code(report) == 0 else "partial"
         report["run_status"] = status

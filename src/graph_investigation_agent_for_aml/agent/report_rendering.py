@@ -40,9 +40,14 @@ def render_report(report):
         index = hypothesis["evidence_index"]
         reference = f" (evidence[{index}])" if index is not None else ""
         lines.append(f"- {hypothesis['hypothesis']}: {hypothesis['status'].replace('_', ' ')}{reference}.")
+        if hypothesis.get("assessment"):
+            lines.append(f"  - Model interpretation: {hypothesis['assessment']}")
+        if hypothesis.get("batch"):
+            lines.append(f"  - Batch {hypothesis['batch']}; stop: {hypothesis.get('stop_reason', 'unknown')}.")
     lines.extend(["", "## Investigation steps"])
     for event in report["events"]:
-        lines.append(f"- {event['time']}: {event['action']} — {event['status']}.")
+        owner = f" (batch {event['batch']}, {event['hypothesis_id']})" if event.get("batch") else ""
+        lines.append(f"- {event['time']}: {event['action']} — {event['status']}{owner}.")
     if not report["events"]:
         lines.append("- No tools were executed.")
     lines.extend(["", "## Account activity"])

@@ -1,7 +1,7 @@
 """Compare an investigation with a fixed, bounded analytical baseline."""
 import time
 
-from .graph import build_graph
+from .legacy_graph import build_legacy_graph
 
 # The baseline answers the same two hypotheses using the same tool functions.
 FIXED_ACTIONS = ("expand_transaction_graph", "detect_fan_in", "detect_rapid_pass_through")
@@ -28,7 +28,7 @@ def run_baseline(connection, case, *, max_tools, timeout_seconds):
         return {"action": action, "purpose": "Run the fixed comparison procedure."}
 
     started = time.monotonic()
-    graph = build_graph(connection, fixed_decision, max_tools=max_tools, timeout_seconds=timeout_seconds)
+    graph = build_legacy_graph(connection, fixed_decision, max_tools=max_tools, timeout_seconds=timeout_seconds)
     result = graph.invoke({"case": case, "events": [], "evidence": [], "graph_data": None},
                           {"recursion_limit": 2 * max_tools + 5})
     return result["report"], time.monotonic() - started
