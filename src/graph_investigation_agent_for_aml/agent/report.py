@@ -165,6 +165,9 @@ def build_report(state):
     return {"case": state["case"], "summary": " ".join(narrative), "hypotheses": hypotheses, "findings": findings,
             "selected_transaction_ids": selected_ids, "trigger_transaction_id": trigger_id,
             "conclusion": conclusion, "unexamined_tools": unexamined,
+            "coverage": {"status": "partial" if unexamined or validation_errors or truncated or failed
+                         or state["stop_reason"] != "agent_finished" else "complete",
+                         "unexamined_tools": unexamined},
             "validation_errors": validation_errors,
             "next_steps": ["Review referenced transactions and investigate unexamined hypotheses.",
                            "Seek customer and business context before drawing conclusions."],

@@ -5,6 +5,7 @@ from fastapi.encoders import jsonable_encoder
 
 from .models import QueueInvestigation, StartInvestigation
 from .alert_groups import group_alerts
+from .service import archived_trigger
 from .shared import app, authorize, db_connect
 
 
@@ -14,6 +15,8 @@ def enqueue_investigation(request: QueueInvestigation):
         alert = conn.execute("SELECT payload, detected_at FROM risk_alerts WHERE alert_id = %s", (request.alert_id,)).fetchone()
         if alert is None:
             raise HTTPException(status_code=404, detail="Alert not found")
+        # Queueing also requires the evidence boundary used by direct investigations.
+        archived_trigger(conn, request.alert_id)
         if request.group_id:
             grouped = group_alerts([{**alert["payload"], "detected_at": alert["detected_at"].isoformat()}])[0]
             if request.group_id != grouped["group_id"] or request.party != grouped["party"]:
@@ -65,8 +68,8 @@ def enqueue_investigation(request: QueueInvestigation):
 def list_investigation_queue():
     with db_connect() as conn:
         rows = conn.execute("""
-            SELECT alert_id, party, priority, status, case_id, error, created_at, updated_at
-            FROM investigation_queue ORDER BY priority DESC, created_at LIMIT 100
+            SELECT alert_id, party, priority, status, case_id, error, group_id, created_at, updated_at
+            FROM investigation_queue ORDER BY priority DESC, created_at
         """).fetchall()
     return jsonable_encoder({"items": rows})
 

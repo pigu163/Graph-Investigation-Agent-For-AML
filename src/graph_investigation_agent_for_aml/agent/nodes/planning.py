@@ -37,19 +37,23 @@ def build_plan_node(decide: Callable, deadline: float, max_tools: int):
         for baseline in ("get_account_profile", "get_transactions"):
             if baseline not in completed:
                 return {"next_action": baseline, "purpose": "Establish the account baseline."}
+        context = {
+            "case": state["case"],
+            "evidence": state.get("evidence", []),
+            "events": events,
+            "hypotheses": state.get("hypotheses", []),
+            "available_actions": available,
+            "remaining_seconds": max(0.001, deadline - time.monotonic()),
+        }
         try:
-            payload = decide(SYSTEM_PROMPT, {
-                "case": state["case"], "evidence": state.get("evidence", []),
-                "events": events, "hypotheses": state.get("hypotheses", []),
-                "available_actions": available,
-                "remaining_seconds": max(0.001, deadline - time.monotonic()),
-            })
-            decision = ModelDecision.model_validate(payload)
-        except ModelBudgetExceeded:
-            return {"next_action": "finish", "stop_reason": "model_budget_exhausted"}
-        except (OSError, ValueError) as exc:
-            # Preserve evidence collected before a provider or validation failure.
-            return {"next_action": "finish", "stop_reason": f"model_error: {type(exc).__name__}"}
+            decision = ModelDecision.model_validate(decide(SYSTEM_PROMPT, context))
+        except (ModelBudgetExceeded, OSError, ValueError) as exc:
+            # Finish through the report node with the evidence already collected.
+            reason = (
+                "model_budget_exhausted" if isinstance(exc, ModelBudgetExceeded)
+                else f"model_error: {type(exc).__name__}"
+            )
+            return {"next_action": "finish", "stop_reason": reason}
         if decision.action not in available:
             return {"next_action": "finish", "stop_reason": "model_error: invalid action"}
         if time.monotonic() >= deadline:

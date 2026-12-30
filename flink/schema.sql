@@ -168,3 +168,15 @@ CREATE TABLE IF NOT EXISTS stream_alert_settings (
     id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
     settings JSONB NOT NULL
 );
+
+-- Keep the archive consumer's last successful poll and database write visible to monitoring.
+CREATE TABLE IF NOT EXISTS stream_consumer_status (
+    service_name TEXT PRIMARY KEY,
+    topic TEXT NOT NULL,
+    consumer_group TEXT NOT NULL,
+    last_seen_at TIMESTAMPTZ NOT NULL,
+    last_archived_at TIMESTAMPTZ,
+    last_transaction_id TEXT,
+    last_kafka_partition INTEGER,
+    last_kafka_offset BIGINT
+);

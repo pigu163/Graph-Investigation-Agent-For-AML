@@ -156,6 +156,7 @@ services:
   raw-writer:
     build: .
     image: aml-python:local
+    restart: unless-stopped
     entrypoint: ["python", "-m", "graph_investigation_agent_for_aml.raw_writer"]
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092

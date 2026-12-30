@@ -9,6 +9,7 @@ class StartInvestigation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     alert_id: str = Field(min_length=1, max_length=128)
     party: Literal["sender", "recipient"]
+    window_hours: int = Field(default=24, ge=1, le=720)
 
 
 class Disposition(BaseModel):
